@@ -1,0 +1,69 @@
+# Builds the unsigned FullGame.ipa for signing elsewhere (Feather, Sideloadly, AltStore).
+# Needs no Apple ID, iPhone, Steam account or game files. Run it from the Actions tab.
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # The only hosted image with Xcode 27.1, the exact version setup requires.
+    # GitHub lists it as a preview, so the label or its default Xcode may change.
+    runs-on: xcode-27
+    timeout-minutes: 90
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show the build host
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          df -h .
+
+      # Stops in seconds if Xcode is the wrong version or not ready, before any download.
+      - name: Check Xcode
+        run: ./setup.sh --check
+
+      - name: Build
+        # Optional. Empty means no relay. The address is built into the IPA.
+        env:
+          QUICKMATCH_RELAY: ${{ secrets.QUICKMATCH_RELAY }}
+        run: ./setup.sh
+
+      - name: Show the IPA
+        run: |
+          ls -lh analysis/full-game-mono/FullGame.ipa
+          shasum -a 256 analysis/full-game-mono/FullGame.ipa
+          df -h .
+
+      - name: Upload the IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FullGame-ipa
+          path: analysis/full-game-mono/FullGame.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      # setup.sh sends each step's output to these files, not to the job log.
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-logs
+          path: .work/logs
+          # .work is a dot folder, which upload-artifact skips by default.
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
