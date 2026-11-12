@@ -51,8 +51,18 @@ internal static class AdapterPatches
     private static void UseAtlasAdapter(GamePatch patch, ModuleDefinition gameAdapters)
     {
         var deserialize = patch.Module.ImportReference(gameAdapters.GetType("STS2Mobile.GameAdapters.AtlasJson").Methods.Single(m => m.Name == "Deserialize"));
-        var atlas = patch.Method("MegaCrit.Sts2.Core.Assets.AtlasManager", "LoadAtlasInternal");
-        var call = atlas.Body.Instructions.Single(i => i.Operand is GenericInstanceMethod m && m.DeclaringType.FullName == "System.Text.Json.JsonSerializer" && m.Name == "Deserialize");
+        // The method that reads an atlas's sheet changes name between game versions (LoadAtlasInternal in v0.111.0,
+        // BuildAtlasData in v0.113.0), so find it by the one reflection-based TpSheetData read in AtlasManager.
+        static bool ReadsSheet(Instruction i) => i.Operand is GenericInstanceMethod m && m.DeclaringType.FullName == "System.Text.Json.JsonSerializer"
+            && m.Name == "Deserialize" && m.GenericArguments is [{ FullName: "MegaCrit.Sts2.Core.Assets.TpSheetData" }];
+        var reads = patch.Type("MegaCrit.Sts2.Core.Assets.AtlasManager").Methods.Where(m => m.HasBody)
+            .SelectMany(m => m.Body.Instructions.Where(ReadsSheet).Select(i => (Method: m, Call: i))).ToArray();
+        if (reads is not [var (atlas, call)])
+            throw new InvalidOperationException($"Expected exactly one JsonSerializer.Deserialize<TpSheetData> in AtlasManager, found {reads.Length}.");
+        if (call.Operand is not GenericInstanceMethod original || original.Parameters.Count != 2
+            || original.Parameters[0].ParameterType.FullName != "System.String"
+            || original.Parameters[1].ParameterType.FullName != "System.Text.Json.JsonSerializerOptions")
+            throw new InvalidOperationException("AtlasManager reads its sheet with a JsonSerializer.Deserialize overload the adapter does not replace.");
         call.Set(OpCodes.Call, deserialize);
         patch.Record(atlas.FullName, "Use source-generated atlas JSON metadata instead of reflection-based serialization.");
     }
