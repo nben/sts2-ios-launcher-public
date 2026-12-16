@@ -86,6 +86,12 @@ jobs:
         if: failure()
         run: |
           df -h .
+          for log in .work/logs/game-references.log .work/logs/list-game-references.log; do
+            if [[ -s "$log" ]]; then
+              echo "--- $log ---"
+              tail -n 80 "$log"
+            fi
+          done
           newest="$(ls -t .work/logs/*.log analysis/full-game-ios/export.log 2>/dev/null | grep -v '/ci-' | head -1 || true)"
           echo "$newest"
           tail -n 40 "$newest"
