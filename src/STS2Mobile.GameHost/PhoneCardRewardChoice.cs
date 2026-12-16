@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.GameHost;
 
