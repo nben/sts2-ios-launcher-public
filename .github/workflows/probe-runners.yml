@@ -1,0 +1,31 @@
+name: Probe macOS runners
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe ${{ matrix.label }}
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        label:
+          - xcode-27
+          - xcode-27-xlarge
+          - macos-15
+          - macos-26
+          - macos-latest
+          - macos-15-intel
+          - macos-26-intel
+    steps:
+      - name: Show runner details
+        run: |
+          uname -a
+          sw_vers
+          xcodebuild -version || true
