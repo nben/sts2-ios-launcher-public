@@ -15,10 +15,6 @@ permissions:
   contents: read
   actions: write
 
-concurrency:
-  group: retry-build-ipa-${{ github.event.workflow_run.id || inputs.run_id }}
-  cancel-in-progress: false
-
 jobs:
   retry:
     name: Wait for a macOS runner and retry
