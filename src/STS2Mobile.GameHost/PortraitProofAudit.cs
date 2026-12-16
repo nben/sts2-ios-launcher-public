@@ -570,7 +570,7 @@ internal static partial class PortraitProof
         await AuditStepAsync(tree, "portrait-card-library-after", () =>
         {
             Control library = (Control)OpenCardLibrary(stack);
-            bool restored = library.GetNodeOrNull<Control>("Sidebar") != null && library.GetNodeOrNull(LandscapeArchiveLayout.SidebarScrollName) == null;
+            bool restored = library.GetNodeOrNull<Control>("Sidebar") != null && library.GetNodeOrNull("LandscapeSidebarScroll") == null;
             GD.Print($"Card library after landscape: sidebar restored={restored}");
             return Task.CompletedTask;
         });
@@ -659,7 +659,7 @@ internal static partial class PortraitProof
     /// </summary>
     private static async Task DragCardLibrarySidebarAsync(SceneTree tree)
     {
-        if (Descendants(tree.Root).OfType<ScrollContainer>().FirstOrDefault(n => n.Name == LandscapeArchiveLayout.SidebarScrollName) is not { } scroll)
+        if (Descendants(tree.Root).OfType<ScrollContainer>().FirstOrDefault(n => n.Name == "LandscapeSidebarScroll") is not { } scroll)
             throw new InvalidOperationException("no sidebar scroll");
         if (Descendants(scroll).OfType<Control>().FirstOrDefault(n => n.Name == "CommonRarity") is not { } common)
             throw new InvalidOperationException("no Common tickbox");

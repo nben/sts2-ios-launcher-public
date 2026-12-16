@@ -248,7 +248,7 @@ internal sealed class PortraitOverlayLayout
     {
         if (node is not Control control) return;
         Type type = control.GetType();
-        if (type.Namespace == FtueNamespace && type.FullName != MapFtueTypeName && LandscapeFtueLayout.IsFtueRoot(type))
+        if (type.Namespace == FtueNamespace && type.FullName != MapFtueTypeName && IsFtueRoot(type))
             _ftues.Add(control.GetInstanceId());
         else if (type.FullName == AncientBgTypeName)
             _ancientBgs.Add(control.GetInstanceId());
@@ -258,6 +258,13 @@ internal sealed class PortraitOverlayLayout
             _previewRows.Add(control.GetInstanceId());
         else
             TrackChoice(control, type.FullName);
+    }
+
+    private static bool IsFtueRoot(Type type)
+    {
+        for (Type? t = type; t != null; t = t.BaseType)
+            if (t.Name == "NFtue") return true;
+        return false;
     }
 
     /// <summary>Per frame: popups and previews are placed by the game as they open, so they are kept in each frame.</summary>

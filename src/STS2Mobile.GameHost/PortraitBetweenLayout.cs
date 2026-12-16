@@ -990,7 +990,7 @@ internal sealed class PortraitBetweenLayout
             Capture(scroll, captureVisible: false);
             scroll.OffsetLeft = GridScrollInsetLeft;
             scroll.OffsetRight = -GridScrollInsetRight;
-            if (grid.GetParent() is Control deck && deck.GetType().FullName == LandscapeBetweenLayout.DeckViewTypeName &&
+            if (grid.GetParent() is Control deck && deck.GetType().FullName == "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen" &&
                 scroll.GetNodeOrNull<Control>("SortingOptions") is { } sorting)
             {
                 Capture(sorting, captureVisible: true);
@@ -1015,7 +1015,7 @@ internal sealed class PortraitBetweenLayout
         float top = Math.Max(capHeight + PortraitBands.RunContentTopForRelics(relicBandHeight) + 8f - parentTop, snapshot.InitialOffsetTop);
         float inset = Math.Max(0f, canvasHeight - SafeCanvasBottom(grid, canvasHeight));
         float footer = Math.Max(GridFooterHeight, inset + 272f);
-        if (grid.GetParent()?.GetType().FullName == LandscapeBetweenLayout.DeckViewTypeName)
+        if (grid.GetParent()?.GetType().FullName == "MegaCrit.Sts2.Core.Nodes.Screens.NDeckViewScreen")
             top += PortraitDeckSort.BandHeight;
         // Three 240-unit cards, two 40-unit gaps and space for the scrollbar.
         float scale = canvasWidth / 900f;
@@ -1269,7 +1269,7 @@ internal sealed class PortraitBetweenLayout
         float contentHeight = Math.Max(content.Size.Y, content.GetCombinedMinimumSize().Y);
         if (contentHeight <= 1f || box.Size.Y <= 1f) return;
         float safeBottom = SafeCanvasBottom(layout, canvasHeight);
-        float desiredY = LandscapeLayoutMath.ComputeAncientContentTargetY(box.Size.Y, box.GlobalPosition.Y, contentHeight, safeBottom, margin: 16f);
+        float desiredY = Math.Min(box.Size.Y, (safeBottom - 16f) - box.GlobalPosition.Y) - contentHeight;
 
         ulong layoutId = layout.GetInstanceId();
         bool sliding = tween.IsValid() && tween.IsRunning();

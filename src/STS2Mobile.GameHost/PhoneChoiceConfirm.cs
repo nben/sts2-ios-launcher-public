@@ -143,7 +143,7 @@ internal sealed class PhoneChoiceConfirm
 
     public void OnNodeAdded(Node node)
     {
-        if (_failed) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait) return;
         string? name = node.GetType().FullName;
         Kind? kind = name switch
         {
@@ -198,6 +198,7 @@ internal sealed class PhoneChoiceConfirm
     /// <summary>Every press, before the game's controls see it: a shop press that lands on no slot or Buy button lets the selection go.</summary>
     public void OnWindowInput(InputEvent input)
     {
+        if (!SafeAreaCanvas.IsPortrait) return;
         Vector2? windowPos = input switch
         {
             InputEventScreenTouch { Pressed: true } touch => touch.Position,
@@ -219,7 +220,7 @@ internal sealed class PhoneChoiceConfirm
 
     public void OnProcessFrame()
     {
-        if (_failed) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait) return;
         try
         {
             if (_pressSeen && !_slotPressed) ClearSlot();
@@ -261,6 +262,31 @@ internal sealed class PhoneChoiceConfirm
     {
         _failed = true;
         GD.PrintErr("Phone choice confirm: turned off after an error: ", error);
+    }
+
+    /// <summary>Leaves landscape alone: drops outlines, Choose buttons and the shop Buy bar, and restores moved buttons.</summary>
+    public void Suspend()
+    {
+        ClearSlot();
+        _pressSeen = _slotPressed = false;
+        if (_failed) return;
+        foreach ((ulong id, ScreenState state) in _screens)
+        {
+            ClearSelection(state);
+            if (GodotObject.InstanceFromId(id) is Control screen && GodotObject.IsInstanceValid(screen) && state.Kind != Kind.Grid)
+                foreach (Control item in Items(screen, state.Kind))
+                    PhoneTouchStyle.RemoveOutline(item);
+            if (state.Choose is { } choose && GodotObject.IsInstanceValid(choose)) choose.QueueFree();
+            state.Choose = null;
+            state.Placed = false;
+            state.PressSeen = false;
+            if (state.MovedSkip && state.TreasureProceed is { } proceed && GodotObject.IsInstanceValid(proceed) &&
+                proceed.GetType().GetProperty("IsSkip")?.GetValue(proceed) is false)
+            {
+                PortraitBetweenLayout.RestoreProceedButtonLandscape(proceed);
+                state.MovedSkip = false;
+            }
+        }
     }
 
     private void StepRow(Control screen, ScreenState state)
@@ -356,7 +382,7 @@ internal sealed class PhoneChoiceConfirm
 
     private void OnItemPressed(ulong screenId, ulong itemId, InputEvent e)
     {
-        if (_failed || e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
+        if (_failed || !SafeAreaCanvas.IsPortrait || e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
             e.Device != InputEvent.DeviceIdEmulation) return;
         if (!_screens.TryGetValue(screenId, out ScreenState? state) || state.Taken) return;
         if (GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
@@ -402,7 +428,7 @@ internal sealed class PhoneChoiceConfirm
 
     private void OnChoosePressed(ulong screenId)
     {
-        if (!_screens.TryGetValue(screenId, out ScreenState? state) || state.Taken) return;
+        if (!SafeAreaCanvas.IsPortrait || !_screens.TryGetValue(screenId, out ScreenState? state) || state.Taken) return;
         if (GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
         if (state.Kind == Kind.ChooseCard && !IsChooseCardReady(screen)) return;
         if (GodotObject.InstanceFromId(state.Selected) is not Control item || !GodotObject.IsInstanceValid(item)) return;
@@ -470,12 +496,8 @@ internal sealed class PhoneChoiceConfirm
         if (screen.GetNodeOrNull<Control>("SkipButton") is not { } skip) return;
         state.Home = new Vector2((skip.OffsetLeft + skip.OffsetRight) / 2f, (skip.OffsetTop + skip.OffsetBottom) / 2f);
         if (screen.IsNodeReady()) return;
-        (Vector2 Centre, float Width)? row = SafeAreaCanvas.IsPortrait
-            ? PortraitOverlayLayout.ChoiceButtonRow(screen)
-            : LandscapeOverlayLayout.ChoiceButtonRow(screen);
-        Vector2 size = (SafeAreaCanvas.IsPortrait
-            ? PortraitOverlayLayout.GrowChoiceButtonNow(skip)
-            : LandscapeOverlayLayout.GrowChoiceButtonNow(skip)) ?? ButtonSize(skip);
+        (Vector2 Centre, float Width)? row = PortraitOverlayLayout.ChoiceButtonRow(screen);
+        Vector2 size = PortraitOverlayLayout.GrowChoiceButtonNow(skip) ?? ButtonSize(skip);
         if (row is not { } r) return;
         CentreAt(skip, new Vector2(r.Centre.X - (size.X + ButtonGap) / 2f, r.Centre.Y), size);
     }
@@ -591,9 +613,7 @@ internal sealed class PhoneChoiceConfirm
         }
         choose.AnchorLeft = choose.AnchorRight = skip.AnchorLeft;
         choose.AnchorTop = choose.AnchorBottom = skip.AnchorTop;
-        Vector2 centre = (SafeAreaCanvas.IsPortrait
-            ? PortraitOverlayLayout.ChoiceButtonRow(screen)
-            : LandscapeOverlayLayout.ChoiceButtonRow(screen))?.Centre ?? state.Home;
+        Vector2 centre = PortraitOverlayLayout.ChoiceButtonRow(screen)?.Centre ?? state.Home;
         Vector2 skipSize = ButtonSize(skip);
         float rowHeight = skip.Visible ? Math.Max(size.Y, skipSize.Y) : size.Y;
         Rect2 choiceSafe = SafeCanvas(choose);
@@ -612,12 +632,6 @@ internal sealed class PhoneChoiceConfirm
 
     private static Rect2 SafeCanvas(Control control)
     {
-        if (!SafeAreaCanvas.IsPortrait && control.GetWindow() is { } window)
-        {
-            LandscapeSafeBounds b = LandscapeSafeArea.Measure(window);
-            float bottom = Math.Max(b.Top + 1f, b.Bottom - 8f);
-            return new Rect2(b.Left, b.Top, b.Width, bottom - b.Top);
-        }
         Rect2 canvas = control.GetViewportRect();
         Rect2 display = DisplayServer.GetDisplaySafeArea();
         Rect2 safe = canvas.Intersection(control.GetWindow().GetFinalTransform().AffineInverse() * display);
@@ -670,7 +684,7 @@ internal sealed class PhoneChoiceConfirm
     /// </summary>
     private void OnGridHolderPressed(ulong screenId, Control holder)
     {
-        if (_failed || GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
         try
         {
             Type type = screen.GetType();
@@ -703,7 +717,7 @@ internal sealed class PhoneChoiceConfirm
 
     private void OnSlotPressed(ulong slotId, InputEvent e)
     {
-        if (_failed || e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
+        if (_failed || !SafeAreaCanvas.IsPortrait || e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
             e.Device != InputEvent.DeviceIdEmulation) return;
         if (GodotObject.InstanceFromId(slotId) is not Control slot || !GodotObject.IsInstanceValid(slot)) return;
         try
@@ -789,16 +803,14 @@ internal sealed class PhoneChoiceConfirm
 
         (int cost, bool affordable) = ReadSlotPrice(slot);
         string text = PhoneActionPlacement.FormatShopBuyLabel(cost, affordable, CurrentLanguage());
-        bool portrait = SafeAreaCanvas.IsPortrait;
         Rect2 safe = SafeCanvas(slot);
-        float landscapeColumnWidth = Math.Max(180f, LandscapeLayoutMath.ShopDetailColumnWidth(safe.Size.X) - 48f);
         int fontSize = 34;
         Font? font = ShopButtonFont(container, slot, text);
 
         if (_shopBuyButton == null || !GodotObject.IsInstanceValid(_shopBuyButton) || _shopBuyButton.GetParent() != container)
         {
             if (_shopBuyButton != null && GodotObject.IsInstanceValid(_shopBuyButton)) _shopBuyButton.QueueFree();
-            Vector2 initialSize = new(portrait ? 310f : Math.Min(310f, landscapeColumnWidth), LandscapeLayoutMath.MinTarget);
+            Vector2 initialSize = new(310f, PortraitBands.MinTarget);
             Button btn = PhoneTouchStyle.MakeActionButton(ShopBuyButtonName, text, primary: true, font, fontSize, initialSize, enabled: affordable);
             btn.ZIndex = 60;
             btn.ButtonDown += () => _slotPressed = true;
@@ -820,19 +832,10 @@ internal sealed class PhoneChoiceConfirm
         }
         _shopBuySlotId = slot.GetInstanceId();
 
-        Vector2 minSize = new(portrait ? 300f : Math.Min(300f, landscapeColumnWidth), LandscapeLayoutMath.MinTarget);
+        Vector2 minSize = new(300f, PortraitBands.MinTarget);
         _shopBuyButton.CustomMinimumSize = minSize;
         Vector2 combined = _shopBuyButton.GetCombinedMinimumSize();
-        if (!portrait && combined.X + 16f > landscapeColumnWidth && fontSize > 32)
-        {
-            // Keep long localized strings (>= 11 pt) inside the reserved left column without overflowing onto the rug.
-            fontSize = 32;
-            PhoneTouchStyle.ApplyButtonVisuals(_shopBuyButton, primary: true, font, fontSize, enabled: affordable);
-            _shopBuyFontSize = fontSize;
-            combined = _shopBuyButton.GetCombinedMinimumSize();
-        }
         float width = Math.Max(minSize.X, combined.X + 16f);
-        if (!portrait) width = Math.Min(width, landscapeColumnWidth);
         float height = Math.Max(minSize.Y, combined.Y);
         _shopBuyButton.Size = new Vector2(width, height);
 
@@ -841,37 +844,19 @@ internal sealed class PhoneChoiceConfirm
         UiRect placed;
         Control? backButton = container.GetNodeOrNull<Control>("%BackButton");
         UiRect? backRect = backButton is { } back && back.IsVisibleInTree() ? ToUiRect(back.GetGlobalRect()) : null;
-        if (portrait)
-        {
-            float shopTop = container.GetNodeOrNull<Control>("%SlotsContainer") is { } slotsContainer &&
-                GodotObject.IsInstanceValid(slotsContainer) && slotsContainer.IsVisibleInTree()
-                ? (slotsContainer.GetGlobalTransformWithCanvas() * new Vector2(0f, PortraitBetweenLayout.ShopContentTop)).Y
-                : safeUi.Y;
-            Rect2 selected = hitbox.GetGlobalRect();
-            if (slot.GetNodeOrNull<Control>("%CostLabel") is { } price && price.IsVisibleInTree())
-                selected = selected.Merge(price.GetGlobalRect());
-            PortraitShopDock dock = PhoneActionPlacement.PlacePortraitShopDock(
-                width, height, ShopDockHeight, safeUi, shopTop, ToUiRect(selected.Grow(8f)), backRect);
-            placed = dock.Buy;
-            _shopDockSpace = dock.Detail;
-            if (_shopCardDetail != null)
-                detailBounds = new Rect2(dock.Detail.X, dock.Detail.Y, dock.Detail.Width, dock.Detail.Height);
-        }
-        else
-        {
-            LandscapeShopBuyDock dock = LandscapeLayoutMath.ComputeShopBuyDock(
-                safe.Position.X,
-                safe.Position.Y,
-                safe.Size.X,
-                safe.End.Y,
-                width,
-                height,
-                backRect?.Y,
-                hasCardDetail: _shopCardDetail != null);
-            placed = dock.BuyRect;
-            if (dock.DetailRect is { } d)
-                detailBounds = new Rect2(d.X, d.Y, d.Width, d.Height);
-        }
+        float shopTop = container.GetNodeOrNull<Control>("%SlotsContainer") is { } slotsContainer &&
+            GodotObject.IsInstanceValid(slotsContainer) && slotsContainer.IsVisibleInTree()
+            ? (slotsContainer.GetGlobalTransformWithCanvas() * new Vector2(0f, PortraitBetweenLayout.ShopContentTop)).Y
+            : safeUi.Y;
+        Rect2 selected = hitbox.GetGlobalRect();
+        if (slot.GetNodeOrNull<Control>("%CostLabel") is { } price && price.IsVisibleInTree())
+            selected = selected.Merge(price.GetGlobalRect());
+        PortraitShopDock dock = PhoneActionPlacement.PlacePortraitShopDock(
+            width, height, ShopDockHeight, safeUi, shopTop, ToUiRect(selected.Grow(8f)), backRect);
+        placed = dock.Buy;
+        _shopDockSpace = dock.Detail;
+        if (_shopCardDetail != null)
+            detailBounds = new Rect2(dock.Detail.X, dock.Detail.Y, dock.Detail.Width, dock.Detail.Height);
 
         // Compensate container scale if the shop container is scaled, so the button stays true canvas size.
         Vector2 parentScale = container.GetGlobalTransformWithCanvas().Scale;
@@ -921,7 +906,7 @@ internal sealed class PhoneChoiceConfirm
 
     private void OnShopBuyButtonPressed()
     {
-        if (_failed) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait) return;
         ulong slotId = _shopBuySlotId;
         if (slotId == 0 || GodotObject.InstanceFromId(slotId) is not Control slot || !GodotObject.IsInstanceValid(slot) ||
             !slot.IsVisibleInTree() || !IsSlotStocked(slot))

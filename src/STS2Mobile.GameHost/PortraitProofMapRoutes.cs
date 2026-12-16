@@ -59,7 +59,7 @@ internal static partial class PortraitProof
         int visited = ((ICollection)Prop(run, "VisitedMapCoords")!).Count;
         Control currentNode = (Control)pointNodes[current]!;
         Control[] nextNodes = pointNodes.Values.Cast<Control>().Where(p => Prop(p, "State")?.ToString() == "Travelable").ToArray();
-        Button? Pill() => portrait ? PortraitBetweenLayout.LegendPill(map) : LandscapeMapLegendLayout.LegendPill(map);
+        Button? Pill() => portrait ? PortraitBetweenLayout.LegendPill(map) : map.GetNodeOrNull<Button>("LandscapeLegendPill");
         Control legend = map.GetNode<Control>("%MapLegend");
         bool Stayed() => map.IsVisibleInTree() && Prop(map, "IsTraveling") is not true &&
             Equals(Prop(Prop(run, "CurrentMapPoint")!, "coord"), current) && ((ICollection)Prop(run, "VisitedMapCoords")!).Count == visited;

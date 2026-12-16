@@ -86,7 +86,7 @@ internal static partial class PortraitProof
     }
 
     private static bool IsSettingsSpacer(Control control) =>
-        control.Name == LandscapeMenuLayout.SettingsSpacerName || control.Name == PortraitLayout.SettingsSpacerName;
+        control.Name == "LandscapeScaleSpacer" || control.Name == PortraitLayout.SettingsSpacerName;
 
     private static string DescribeGraphicsExplanations(Control settings, bool requireMultiLine, out bool ok)
     {

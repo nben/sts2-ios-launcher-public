@@ -37,6 +37,22 @@ internal sealed class PhoneCardRewardChoice
         public bool PressSeen;
     }
 
+    /// <summary>Leaves landscape alone: drops outlines, clears selections and removes the Choose button.</summary>
+    public void Suspend()
+    {
+        if (_failed) return;
+        foreach ((ulong id, ScreenState state) in _screens)
+        {
+            ClearSelection(state);
+            if (GodotObject.InstanceFromId(id) is Control screen && GodotObject.IsInstanceValid(screen))
+                ClearRowOutlines(screen);
+            if (state.Choose is { } choose && GodotObject.IsInstanceValid(choose)) choose.QueueFree();
+            state.Choose = null;
+            state.AllowMouseHover = false;
+            state.PressSeen = false;
+        }
+    }
+
     public bool HasVisibleScreen
     {
         get
@@ -83,7 +99,7 @@ internal sealed class PhoneCardRewardChoice
 
     public void OnNodeAdded(Node node)
     {
-        if (_failed || node is not Control screen || node.GetType().FullName != ScreenTypeName) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || node is not Control screen || node.GetType().FullName != ScreenTypeName) return;
         ulong id = screen.GetInstanceId();
         if (_screens.ContainsKey(id)) return;
         var state = new ScreenState();
@@ -103,7 +119,7 @@ internal sealed class PhoneCardRewardChoice
         {
             screen.Connect(Node.SignalName.Ready, Callable.From(() =>
             {
-                if (!_failed && GodotObject.IsInstanceValid(screen) && screen.IsInsideTree())
+                if (!_failed && SafeAreaCanvas.IsPortrait && GodotObject.IsInstanceValid(screen) && screen.IsInsideTree())
                     TryEnsureChooseButton(screen, state);
             }), (uint)GodotObject.ConnectFlags.OneShot);
         }
@@ -124,7 +140,7 @@ internal sealed class PhoneCardRewardChoice
 
     public void OnWindowInput(InputEvent input)
     {
-        if (_failed || _screens.Count == 0) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || _screens.Count == 0) return;
         if (input is InputEventMouseMotion or InputEventMouseButton && input.Device != InputEvent.DeviceIdEmulation)
         {
             foreach (ScreenState state in _screens.Values) state.AllowMouseHover = true;
@@ -140,7 +156,7 @@ internal sealed class PhoneCardRewardChoice
 
     public void OnProcessFrame()
     {
-        if (_failed || _screens.Count == 0) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || _screens.Count == 0) return;
         try
         {
             List<ulong>? dead = null;
@@ -276,7 +292,7 @@ internal sealed class PhoneCardRewardChoice
 
     private void OnCardPressed(ulong screenId, Control row, ulong holderId, InputEvent e)
     {
-        if (e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
+        if (!SafeAreaCanvas.IsPortrait || e is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } ||
             e.Device != InputEvent.DeviceIdEmulation || !GodotObject.IsInstanceValid(row)) return;
         if (GodotObject.InstanceFromId(holderId) is not Control pressedHolder || !GodotObject.IsInstanceValid(pressedHolder)) return;
         _currentPressedAction!.SetValue(pressedHolder, null);
@@ -323,7 +339,7 @@ internal sealed class PhoneCardRewardChoice
 
     private void OnChoosePressed(ulong screenId)
     {
-        if (!_screens.TryGetValue(screenId, out ScreenState? state) || state.Selected < 0) return;
+        if (!SafeAreaCanvas.IsPortrait || !_screens.TryGetValue(screenId, out ScreenState? state) || state.Selected < 0) return;
         if (GodotObject.InstanceFromId(screenId) is not Control screen || !AwaitingChoice(screen)) return;
         if (GodotObject.InstanceFromId(state.SelectedHolder) is not Control holder || holder.IsQueuedForDeletion() ||
             IndexOfHolder(screen, state.SelectedHolder) != state.Selected) return;

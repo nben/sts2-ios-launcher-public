@@ -242,7 +242,7 @@ internal static partial class PortraitProof
         await TapAsync(tree, CentreOf(topBar.GetNode<Control>("%Map")));
         await WaitFramesAsync(tree, 45);
         Control legend = map.GetNode<Control>("%MapLegend");
-        Button? pill = LandscapeMapLegendLayout.LegendPill(map);
+        Button? pill = map.GetNodeOrNull<Button>("LandscapeLegendPill");
         Control[] points = map.GetNode<Control>("TheMap/Points").GetChildren().OfType<Control>()
             .Where(p => p.GetType().Name == "NNormalMapPoint").ToArray();
         bool mapCollapsedOk = map.IsVisibleInTree() && !legend.IsVisibleInTree() && pill != null && pill.IsVisibleInTree() &&
@@ -391,7 +391,7 @@ internal static partial class PortraitProof
 
         await TapAsync(tree, CentreOf(topBar.GetNode<Control>("%Map")));
         await WaitFramesAsync(tree, 45);
-        Button? fsPill = LandscapeMapLegendLayout.LegendPill(map);
+        Button? fsPill = map.GetNodeOrNull<Button>("LandscapeLegendPill");
         await Check("land-fs-map", map.IsVisibleInTree() && fsPill != null && fsPill.IsVisibleInTree(), $"fit={SafeAreaCanvas.ScreenFit}");
         Call(map, "Close", false);
         await WaitFramesAsync(tree, 25);
@@ -477,6 +477,13 @@ internal static partial class PortraitProof
             throw new InvalidOperationException("Landscape UX proof failed: " + string.Join(", ", failures));
     }
 
+    private static bool IsProofFtueRoot(Type type)
+    {
+        for (Type? t = type; t != null; t = t.BaseType)
+            if (t.Name == "NFtue") return true;
+        return false;
+    }
+
     private static bool InsideSafe(Rect2 r, LandscapeSafeBounds safe) =>
         r.HasArea() && r.Position.X >= safe.Left - 2f && r.End.X <= safe.Right + 2f && r.Position.Y >= safe.Top - 2f && r.End.Y <= safe.Bottom + 2f;
 
@@ -521,7 +528,7 @@ internal static partial class PortraitProof
         var parts = new List<string>();
         bool passed = true;
         foreach (Control ftue in Descendants(tree.Root).OfType<Control>()
-                     .Where(c => c.GetType().Namespace == "MegaCrit.Sts2.Core.Nodes.Ftue" && LandscapeFtueLayout.IsFtueRoot(c.GetType()) && c.IsVisibleInTree()).ToList())
+                     .Where(c => c.GetType().Namespace == "MegaCrit.Sts2.Core.Nodes.Ftue" && IsProofFtueRoot(c.GetType()) && c.IsVisibleInTree()).ToList())
         {
             foreach (Control popup in ftue.GetChildren().OfType<Control>().Where(p => p.IsVisibleInTree() && p.Name != "Arrow"))
             {

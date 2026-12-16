@@ -8,10 +8,8 @@ using STS2Mobile.Platform;
 namespace STS2Mobile.GameHost;
 
 /// <summary>
-/// Keeps hover tips inside safe screen bounds and legible in both orientations. In portrait it fits tips inside
-/// the narrow 1080-wide canvas at <see cref="PortraitTipScale"/>; in landscape it respects Safe Area / Full Screen
-/// margins and Home-indicator clearance at <see cref="LandscapeLayoutMath.LandscapeTipScale"/> while keeping
-/// combat tips clear of visible enemy intents.
+/// Keeps hover tips inside safe screen bounds and legible in portrait: it fits tips inside the narrow 1080-wide canvas
+/// at <see cref="PortraitTipScale"/> while keeping combat tips clear of visible enemy intents.
 /// </summary>
 internal sealed class PhoneHoverTips
 {
@@ -69,10 +67,10 @@ internal sealed class PhoneHoverTips
         _columns.Clear();
     }
 
-    /// <summary>Called each frame in both orientations.</summary>
+    /// <summary>Called each frame in portrait.</summary>
     public void OnProcessFrame(SceneTree tree)
     {
-        if (_failed || !GodotObject.IsInstanceValid(tree.Root)) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || !GodotObject.IsInstanceValid(tree.Root)) return;
         try
         {
             Node? container = TipsContainer();
@@ -81,16 +79,14 @@ internal sealed class PhoneHoverTips
                 if (_columns.Count > 0 && ++_frame % 120 == 0) _columns.Clear();
                 return;
             }
-            bool portrait = SafeAreaCanvas.IsPortrait;
             Rect2 canvas = tree.Root.GetVisibleRect();
-            LandscapeSafeBounds landscapeSafe = portrait ? default : LandscapeSafeArea.Measure(tree.Root);
             List<UiRect> combatIntents = CollectCombatIntentRects();
             foreach (Node child in container.GetChildren())
             {
                 if (child is not Control set || set.GetType().FullName != TipSetTypeName || set.IsQueuedForDeletion()) continue;
                 try
                 {
-                    if (PhoneTouchScroll.UsingTouch && _ownerField?.GetValue(set) is Control owner && HiddenOnTouch(owner, portrait))
+                    if (PhoneTouchScroll.UsingTouch && _ownerField?.GetValue(set) is Control owner && HiddenOnTouch(owner))
                     {
                         if (set.HasMeta(TouchHidden)) continue;
                         if (!set.Visible) continue;
@@ -104,8 +100,7 @@ internal sealed class PhoneHoverTips
                         set.Show();
                     }
                     if (!set.Visible) continue;
-                    if (portrait) FitSet(set, canvas, PortraitTipScale, combatIntents);
-                    else FitSetLandscape(set, canvas, landscapeSafe, combatIntents);
+                    FitSet(set, canvas, PortraitTipScale, combatIntents);
                 }
                 catch (Exception error)
                 {
@@ -152,11 +147,6 @@ internal sealed class PhoneHoverTips
         return _gameInstance!.GetValue(null) is Node game && GodotObject.IsInstanceValid(game) ? _containerProp!.GetValue(game) as Node : null;
     }
 
-    private static bool IsLandscapeRewardOwner(Control? owner) =>
-        owner?.GetParent() is Control row && row.Name == "CardRow" &&
-        row.GetParent()?.GetParent() is Control screen &&
-        screen.GetType().FullName == PortraitBetweenLayout.CardRewardTypeName;
-
     private List<UiRect> CollectCombatIntentRects()
     {
         var intents = new List<UiRect>();
@@ -185,89 +175,6 @@ internal sealed class PhoneHoverTips
             foreach (Node child in n.GetChildren()) stackNodes.Push(child);
         }
         return intents;
-    }
-
-    private void FitSetLandscape(Control set, Rect2 canvas, LandscapeSafeBounds safe, List<UiRect> combatIntents)
-    {
-        var ownerControl = _ownerField?.GetValue(set) as Control;
-        if (IsLandscapeRewardOwner(ownerControl)) return;
-
-        Rect2? ownerRect = ownerControl != null && GodotObject.IsInstanceValid(ownerControl) && ownerControl.IsInsideTree()
-            ? ExpandedOwnerRect(ownerControl, canvas)
-            : null;
-        UiRect? ownerUi = ownerRect is { } or ? new UiRect(or.Position.X, or.Position.Y, or.Size.X, or.Size.Y) : null;
-        Transform2D toCanvas = set.GetGlobalTransformWithCanvas();
-
-        var avoid = new List<UiRect>(combatIntents.Count + 6);
-        avoid.AddRange(combatIntents);
-        if (ownerControl != null && GodotObject.IsInstanceValid(ownerControl) &&
-            FindShopInventory(ownerControl) is { } inventory)
-        {
-            if (inventory.GetNodeOrNull<Control>("PhoneShopCardDetail") is { } detail && detail.IsVisibleInTree())
-                avoid.Add(ToUiRect(detail.GetGlobalRect().Grow(8f)));
-            if (PhoneChoiceConfirm.ShopBuyButton() is { } buy && buy.IsVisibleInTree())
-                avoid.Add(ToUiRect(buy.GetGlobalRect().Grow(8f)));
-            if (inventory.GetNodeOrNull<Control>("%BackButton") is { } backBtn &&
-                GodotObject.IsInstanceValid(backBtn) && backBtn.IsVisibleInTree())
-                avoid.Add(ToUiRect(backBtn.GetGlobalRect().Grow(8f)));
-        }
-        if (ownerControl != null && GodotObject.IsInstanceValid(ownerControl) &&
-            FindAncestorByName(ownerControl, "NChooseACardSelectionScreen") is { } chooseScreen)
-        {
-            foreach (string path in new[] { "Banner", "SkipButton", PhoneChooseButton.Name, "%PeekButton" })
-                if (chooseScreen.GetNodeOrNull<Control>(path) is { } part && part.IsVisibleInTree())
-                    avoid.Add(ToUiRect(part.GetGlobalRect().Grow(8f)));
-        }
-        if (ownerControl?.GetType().Name == "NInspectCardScreen" && ownerRect is { } inspected)
-        {
-            if (ownerControl.GetNodeOrNull<Control>("%Upgrade") is { } tickbox && tickbox.IsVisibleInTree())
-            {
-                Rect2 tickRect = OwnerRect(tickbox).Grow(8f);
-                avoid.Add(ToUiRect(tickRect));
-                inspected = inspected.Merge(tickRect);
-            }
-            avoid.Add(ToUiRect(inspected));
-        }
-        UiRect? placedText = null;
-        if (_textField!.GetValue(set) is Control text && GodotObject.IsInstanceValid(text))
-        {
-            if (text is FlowContainer flow) MakeOneColumn(flow);
-            placedText = FitColumnLandscape(text, toCanvas, safe, ownerUi, LandscapeLayoutMath.LandscapeTipScale, avoid);
-            if (placedText is { } pt) avoid.Add(pt);
-        }
-        if (_cardField!.GetValue(set) is Control cards && GodotObject.IsInstanceValid(cards) && cards.GetChildCount() > 0)
-            FitColumnLandscape(cards, toCanvas, safe, ownerUi, LandscapeLayoutMath.LandscapeTipScale, avoid);
-    }
-
-    private UiRect? FitColumnLandscape(
-        Control column, Transform2D toCanvas, LandscapeSafeBounds safe, UiRect? owner, float scale, List<UiRect> avoid)
-    {
-        if (!column.Visible || column.Size.X < 2f || column.Size.Y < 2f || column.GetChildCount() == 0) return null;
-        ulong id = column.GetInstanceId();
-        if (!_columns.TryGetValue(id, out ColumnState? state))
-        {
-            state = new ColumnState { Original = column.Position, Written = column.Position };
-            _columns[id] = state;
-        }
-        else if ((column.Position - state.Written).LengthSquared() > 0.25f)
-        {
-            state.Original = column.Position;
-        }
-
-        Vector2 origin = toCanvas * state.Original;
-        var desktop = new UiRect(origin.X, origin.Y, column.Size.X, column.Size.Y);
-        float maxW = Math.Max(80f, safe.Width - 2f * Margin);
-        float maxH = Math.Max(80f, safe.Height - 2f * Margin);
-        float s = Math.Min(scale, maxW / column.Size.X);
-        s = Math.Min(s, Math.Max(0.55f, maxH / column.Size.Y));
-        Vector2 size = column.Size * s;
-
-        UiRect placed = LandscapeLayoutMath.PlaceHoverTip(desktop, owner, size.X, size.Y, safe, avoid, Margin, Gap);
-        Vector2 local = toCanvas.AffineInverse() * new Vector2(placed.X, placed.Y);
-        column.Scale = new Vector2(s, s);
-        column.Position = local;
-        state.Written = local;
-        return placed;
     }
 
     private void FitSet(Control set, Rect2 canvas, float scale, List<UiRect> combatIntents)
@@ -392,22 +299,13 @@ internal sealed class PhoneHoverTips
     }
 
     /// <summary>
-    /// Tips that only name a keyboard shortcut, a browsing grid's cards (portrait), and the landscape card library's
-    /// sidebar, whose "Toggle Common cards." tips repeat their labels: a drag that scrolls the sidebar starts as a press
-    /// on one of them, and the stable build leaves that tip over the grid after the finger lifts.
+    /// Tips that only name a keyboard shortcut and a browsing grid's cards, which a drag starts on: under touch they are
+    /// hidden so they do not stay over the grid after the finger lifts.
     /// </summary>
-    private static bool HiddenOnTouch(Control owner, bool portrait)
+    private static bool HiddenOnTouch(Control owner)
     {
         string name = owner.GetType().Name;
-        return ShortcutButtonTypes.Contains(name) || (portrait && name == "NGridCardHolder" && IsBrowseGridHolder(owner)) ||
-            (!portrait && InLandscapeSidebar(owner));
-    }
-
-    private static bool InLandscapeSidebar(Control owner)
-    {
-        for (Node? node = owner.GetParent(); node != null; node = node.GetParent())
-            if (node.Name == LandscapeArchiveLayout.SidebarScrollName) return true;
-        return false;
+        return ShortcutButtonTypes.Contains(name) || (name == "NGridCardHolder" && IsBrowseGridHolder(owner));
     }
 
     private static bool IsBrowseGridHolder(Control holder) =>

@@ -25,32 +25,32 @@ internal sealed class PhoneHaptics
 
     public static void Selection()
     {
-        if (Enabled) DeviceHaptics.Selection();
+        if (Enabled && SafeAreaCanvas.IsPortrait) DeviceHaptics.Selection();
     }
 
     public static void LightTap()
     {
-        if (Enabled) DeviceHaptics.LightTap();
+        if (Enabled && SafeAreaCanvas.IsPortrait) DeviceHaptics.LightTap();
     }
 
     public static void PrimaryTap()
     {
-        if (Enabled) DeviceHaptics.PrimaryTap();
+        if (Enabled && SafeAreaCanvas.IsPortrait) DeviceHaptics.PrimaryTap();
     }
 
     public static void Success()
     {
-        if (Enabled) DeviceHaptics.Success();
+        if (Enabled && SafeAreaCanvas.IsPortrait) DeviceHaptics.Success();
     }
 
     public static void Warning()
     {
-        if (Enabled) DeviceHaptics.Warning();
+        if (Enabled && SafeAreaCanvas.IsPortrait) DeviceHaptics.Warning();
     }
 
     public void OnNodeAdded(Node node)
     {
-        if (_detached || !GodotObject.IsInstanceValid(node)) return;
+        if (_detached || !SafeAreaCanvas.IsPortrait || !GodotObject.IsInstanceValid(node)) return;
         Type type = node.GetType();
         string? fullName = type.FullName;
         if (fullName == EndTurnTypeName)

@@ -92,6 +92,17 @@ internal sealed class PhoneTouchScroll
         tree.NodeAdded += OnNodeAdded;
         tree.ProcessFrame += InspectHeldCard;
         tree.Root.WindowInput += OnWindowInput;
+        if (GodotObject.IsInstanceValid(tree.Root))
+        {
+            var stack = new Stack<Node>();
+            stack.Push(tree.Root);
+            while (stack.Count > 0)
+            {
+                Node node = stack.Pop();
+                OnNodeAdded(node);
+                for (int i = node.GetChildCount() - 1; i >= 0; i--) stack.Push(node.GetChild(i));
+            }
+        }
     }
 
     public void Detach()
@@ -102,6 +113,8 @@ internal sealed class PhoneTouchScroll
             _tree.ProcessFrame -= InspectHeldCard;
             _tree.Root.WindowInput -= OnWindowInput;
         }
+        End();
+        _pressedReward = 0;
         _tree = null;
         UsingTouch = false;
     }
@@ -115,7 +128,7 @@ internal sealed class PhoneTouchScroll
 
     private void OnWindowInput(InputEvent input)
     {
-        if (_tree == null || !GodotObject.IsInstanceValid(_tree.Root)) return;
+        if (!SafeAreaCanvas.IsPortrait || _tree == null || !GodotObject.IsInstanceValid(_tree.Root)) return;
         try
         {
             if (input is InputEventScreenTouch or InputEventScreenDrag)

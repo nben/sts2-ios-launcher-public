@@ -29,7 +29,7 @@ internal static partial class PortraitProof
     private static async Task<(bool Passed, string Detail)> CheckLandscapeMapLegendAsync(SceneTree tree, Control map, object run)
     {
         Control legend = map.GetNode<Control>("%MapLegend");
-        Button? pill = LandscapeMapLegendLayout.LegendPill(map);
+        Button? pill = map.GetNodeOrNull<Button>("LandscapeLegendPill");
         Rect2 canvas = tree.Root.GetVisibleRect();
         bool startsCollapsed = !legend.IsVisibleInTree() && pill != null && pill.IsVisibleInTree() &&
             canvas.Encloses(CanvasRectOf(pill));

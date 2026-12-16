@@ -9,7 +9,7 @@ using STS2Mobile.Platform;
 namespace STS2Mobile.GameHost;
 
 /// <summary>
-/// Makes the hand work under a finger, in both orientations. Only touches count: a mouse or a controller plays as on a desktop.
+/// Makes the hand work under a finger in portrait. Only touches count: a mouse or a controller plays as on a desktop.
 /// The game's card play is built for a mouse: a press picks the card up and it follows the pointer until it
 /// reaches the play zone, so on a phone a tap or a short drag would leave the card held at the finger's last spot, and while
 /// one card is held every other card ignores touches, so a card would sometimes not drag. Here:
@@ -104,6 +104,7 @@ internal sealed class PhoneTouchCards
         if (_r != null) ClearRaised(_r, hand: null);
         else _raisedHolder = null;
         if (_tree != null && GodotObject.IsInstanceValid(_tree.Root)) _tree.Root.WindowInput -= OnWindowInput;
+        Reset();
         _tree = null;
         if (ReferenceEquals(_instance, this)) _instance = null;
     }
@@ -112,7 +113,7 @@ internal sealed class PhoneTouchCards
 
     private void OnWindowInput(InputEvent input)
     {
-        if (_failed) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait) return;
         if (input is InputEventScreenTouch { Pressed: true } or InputEventScreenDrag ||
             input is InputEventMouse && input.Device != InputEvent.DeviceIdEmulation)
             RestoreTouchPointer();
@@ -152,7 +153,7 @@ internal sealed class PhoneTouchCards
     /// </summary>
     public bool OnInput(Viewport viewport, InputEvent input)
     {
-        if (_failed || _r == null || input.Device != InputEvent.DeviceIdEmulation) return false;
+        if (_failed || _r == null || !SafeAreaCanvas.IsPortrait || input.Device != InputEvent.DeviceIdEmulation) return false;
         if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left } mouse)
         {
             if (!mouse.Pressed && SafeAreaCanvas.IsPortrait)
@@ -241,8 +242,11 @@ internal sealed class PhoneTouchCards
     {
         if (_failed || _r == null || !GodotObject.IsInstanceValid(tree.Root)) return;
         if (!SafeAreaCanvas.IsPortrait)
+        {
             RestoreTouchPointer();
-        else if (_releasedEndTurn is { } button)
+            return;
+        }
+        if (_releasedEndTurn is { } button)
         {
             _releasedEndTurn = null;
             // The emulated mouse stays over End Turn after a tap, including when the next turn enables it.

@@ -52,6 +52,7 @@ public sealed partial class PhoneGraphics : Node
     private Control? _screenFitRow;
     private Control? _screenFitDivider;
     private Control? _potionPopup;
+    private bool _touchHelpersActive;
     private bool _disabled;
 
     public override void _Ready()
@@ -67,8 +68,12 @@ public sealed partial class PhoneGraphics : Node
             GD.Print("Phone graphics: ", _settings.Describe(_appliedFactor));
             GetTree().Root.WindowInput += OnWindowInput;
             GetTree().NodeAdded += OnNodeAdded;
-            _touchCards.Attach(GetTree());
-            _touchScroll.Attach(GetTree());
+            _touchHelpersActive = SafeAreaCanvas.IsPortrait;
+            if (_touchHelpersActive)
+            {
+                _touchCards.Attach(GetTree());
+                _touchScroll.Attach(GetTree());
+            }
             _cardRewardChoice.TouchPressed += _touchScroll.OnRewardPressed;
             _choiceConfirm.TouchPressed += _touchScroll.OnRewardPressed;
             GetTree().ProcessFrame += OnTouchFrame;
@@ -88,7 +93,13 @@ public sealed partial class PhoneGraphics : Node
         _cardRewardChoice.TouchPressed -= _touchScroll.OnRewardPressed;
         _choiceConfirm.TouchPressed -= _touchScroll.OnRewardPressed;
         _touchScroll.Detach();
+        _hoverTips.Release();
+        _cardRewardChoice.Suspend();
+        _choiceConfirm.Suspend();
+        _rewardTapGuard.Suspend();
         _haptics.Detach();
+        _touchHelpersActive = false;
+        _potionPopup = null;
         if (GetTree() is { } tree)
         {
             if (IsInstanceValid(tree.Root)) tree.Root.WindowInput -= OnWindowInput;
@@ -97,11 +108,14 @@ public sealed partial class PhoneGraphics : Node
         }
     }
 
-    // Hand cards, hover tips, card reward choice, the reward tap guard, confirmed choices and relic paging run in both orientations.
+    // Touch helpers run only in portrait; landscape uses the game's own touch controls.
     private void OnTouchFrame()
     {
         if (!_gameRunning) return;
+        SyncTouchHelpers(SafeAreaCanvas.IsPortrait);
+        if (!_touchHelpersActive || !SafeAreaCanvas.IsPortrait) return;
         SceneTree tree = GetTree();
+        if (!GodotObject.IsInstanceValid(tree) || !GodotObject.IsInstanceValid(tree.Root)) return;
         _touchCards.OnProcessFrame(tree);
         _hoverTips.OnProcessFrame(tree);
         _cardRewardChoice.OnProcessFrame();
@@ -109,6 +123,44 @@ public sealed partial class PhoneGraphics : Node
         _choiceConfirm.OnProcessFrame();
         _relicPaging.OnProcessFrame();
         _touchCards.SetHandHiddenBehindRewards(_rewardTapGuard.HasVisibleScreen || _cardRewardChoice.HasVisibleScreen);
+    }
+
+    private void SyncTouchHelpers(bool portrait)
+    {
+        if (_touchHelpersActive == portrait) return;
+        _touchHelpersActive = portrait;
+        SceneTree tree = GetTree();
+        if (!GodotObject.IsInstanceValid(tree)) return;
+        if (portrait)
+        {
+            _touchCards.Attach(tree);
+            _touchScroll.Attach(tree);
+            if (GodotObject.IsInstanceValid(tree.Root))
+                foreach (Node node in Walk(tree.Root)) TouchHelperNodeAdded(node);
+        }
+        else
+        {
+            _touchCards.Detach();
+            _touchScroll.Detach();
+            _hoverTips.Release();
+            _cardRewardChoice.Suspend();
+            _choiceConfirm.Suspend();
+            _rewardTapGuard.Suspend();
+            _potionPopup = null;
+        }
+    }
+
+    private static IEnumerable<Node> Walk(Node root)
+    {
+        var stack = new Stack<Node>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            Node node = stack.Pop();
+            yield return node;
+            for (int i = node.GetChildCount() - 1; i >= 0; i--)
+                stack.Push(node.GetChild(i));
+        }
     }
 
     /// <summary>Called once the real game has started and its settings save is loaded.</summary>
@@ -136,6 +188,7 @@ public sealed partial class PhoneGraphics : Node
             _portraitLayout.Attach(GetTree(), _settings.StartInPortrait);
             _portraitLayout.SyncLandscapeCanvas();
             _portraitLayout.ApplyImmediate();
+            SyncTouchHelpers(SafeAreaCanvas.IsPortrait);
         }
         catch (Exception error)
         {
@@ -174,8 +227,11 @@ public sealed partial class PhoneGraphics : Node
 
     private void OnWindowInput(InputEvent input)
     {
-        _choiceConfirm.OnWindowInput(input);
-        _cardRewardChoice.OnWindowInput(input);
+        if (_touchHelpersActive && SafeAreaCanvas.IsPortrait)
+        {
+            _choiceConfirm.OnWindowInput(input);
+            _cardRewardChoice.OnWindowInput(input);
+        }
         if (input is InputEventScreenTouch touch)
         {
             if (touch.Pressed) _touches.Add(touch.Index);
@@ -187,10 +243,31 @@ public sealed partial class PhoneGraphics : Node
 
     private void OnNodeAdded(Node node)
     {
+        if (node is NSettingsScreen screen)
+            screen.Connect(Node.SignalName.Ready, Callable.From(() => AddRows(screen)), (uint)ConnectFlags.OneShot);
+        if (_touchHelpersActive && SafeAreaCanvas.IsPortrait)
+            TouchHelperNodeAdded(node);
+    }
+
+    private void TouchHelperNodeAdded(Node node)
+    {
+        if (!SafeAreaCanvas.IsPortrait) return;
         if (node is Control selection && selection.GetType().BaseType?.Name == "NCardGridSelectionScreen")
-            selection.Connect(Node.SignalName.Ready, Callable.From(() => PhoneSelectionCount.Attach(selection)), (uint)ConnectFlags.OneShot);
+        {
+            if (selection.IsNodeReady()) PhoneSelectionCount.Attach(selection);
+            else selection.Connect(Node.SignalName.Ready, Callable.From(() =>
+            {
+                if (SafeAreaCanvas.IsPortrait) PhoneSelectionCount.Attach(selection);
+            }), (uint)ConnectFlags.OneShot);
+        }
         if (node is Control rewards && rewards.GetType().Name == "NRewardsScreen")
-            rewards.Connect(Node.SignalName.Ready, Callable.From(() => PhoneRewardTapGuard.LabelSkipRewards(rewards)), (uint)ConnectFlags.OneShot);
+        {
+            if (rewards.IsNodeReady()) PhoneRewardTapGuard.LabelSkipRewards(rewards);
+            else rewards.Connect(Node.SignalName.Ready, Callable.From(() =>
+            {
+                if (SafeAreaCanvas.IsPortrait) PhoneRewardTapGuard.LabelSkipRewards(rewards);
+            }), (uint)ConnectFlags.OneShot);
+        }
         if (node is Control popup && popup.GetType().FullName == "MegaCrit.Sts2.Core.Nodes.Potions.NPotionPopup")
         {
             _potionPopup = popup;
@@ -201,12 +278,11 @@ public sealed partial class PhoneGraphics : Node
         _haptics.OnNodeAdded(node);
         _rewardTapGuard.OnNodeAdded(node);
         _relicPaging.OnNodeAdded(node);
-        if (node is NSettingsScreen screen)
-            screen.Connect(Node.SignalName.Ready, Callable.From(() => AddRows(screen)), (uint)ConnectFlags.OneShot);
     }
 
     public override void _Input(InputEvent input)
     {
+        if (!_touchHelpersActive || !SafeAreaCanvas.IsPortrait) return;
         // The game closes the popup on an outside release. Keep its matching press off the loot underneath.
         if (_potionPopup is { } popup && input is InputEventMouseButton
             { Pressed: true, ButtonIndex: MouseButton.Left } mouse && mouse.Device == InputEvent.DeviceIdEmulation &&
@@ -246,6 +322,7 @@ public sealed partial class PhoneGraphics : Node
                     RefreshOrientationRows();
                     _hoverTips.Release();
                     _portraitLayout.Apply(GetTree(), _settings.PortraitMode);
+                    SyncTouchHelpers(_settings.PortraitMode && SafeAreaCanvas.IsPortrait);
                 },
                 out _, out _, out _, subtitle: "Off keeps the game in landscape. On switches to portrait now.");
             index = AddRow(content, template, divider, index, "Set Portrait as Default", () => OffOn,

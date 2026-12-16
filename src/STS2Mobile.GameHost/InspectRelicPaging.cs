@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using Godot;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.GameHost;
 
@@ -20,7 +21,7 @@ internal sealed class InspectRelicPaging
 
     public void OnNodeAdded(Node node)
     {
-        if (_failed || node is not Control screen || node.GetType().FullName != ScreenTypeName) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || node is not Control screen || node.GetType().FullName != ScreenTypeName) return;
         Type type = node.GetType();
         _popupField ??= type.GetField("_popup", Instance);
         _popupTweenField ??= type.GetField("_popupTween", Instance);
@@ -38,7 +39,7 @@ internal sealed class InspectRelicPaging
 
     public void OnProcessFrame()
     {
-        if (_failed || _screen is not { } screen || !GodotObject.IsInstanceValid(screen) || !screen.IsVisibleInTree()) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || _screen is not { } screen || !GodotObject.IsInstanceValid(screen) || !screen.IsVisibleInTree()) return;
         try
         {
             if (_popupTweenField!.GetValue(screen) is not Tween { } paging || !paging.IsValid() || !paging.IsRunning()) return;

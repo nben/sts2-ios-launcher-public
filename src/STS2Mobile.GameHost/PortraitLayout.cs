@@ -96,16 +96,6 @@ internal sealed class PortraitLayout
     private readonly HashSet<ulong> _hitHolders = new();
     private readonly HashSet<ulong> _wiredMenuLabels = new();
     private readonly HashSet<ulong> _portraitSettings = new();
-    private readonly LandscapeCombatLayout _landscapeCombat = new();
-    private readonly LandscapeTopBarLayout _landscapeTopBar = new();
-    private readonly LandscapeMapLegendLayout _landscapeMap = new();
-    private readonly LandscapeRewardLayout _landscapeRewards = new();
-    private readonly LandscapeBetweenLayout _landscapeBetween = new();
-    private readonly LandscapeMenuLayout _landscapeMenu = new();
-    private readonly LandscapeOverlayLayout _landscapeOverlays = new();
-    private readonly LandscapeGameOverLayout _landscapeGameOver = new();
-    private readonly LandscapeFtueLayout _landscapeFtues = new();
-    private readonly LandscapeArchiveLayout _landscapeArchive = new();
     private readonly PortraitCombatLayout _combat = new();
     private readonly PortraitBetweenLayout _between = new();
     private readonly PortraitScreenFit _fit = new();
@@ -123,7 +113,6 @@ internal sealed class PortraitLayout
 
     // Track which orientation currently owns live layout mutations so every flip restores desktop state first.
     private bool _needsRestore;
-    private bool _landscapeNeedsRestore;
 
     public void Attach(SceneTree tree, bool initialPortrait)
     {
@@ -131,10 +120,8 @@ internal sealed class PortraitLayout
         _instance = this;
         _tree = tree;
         SafeAreaCanvas.SetPortrait(initialPortrait);
-        _landscapeTopBar.SetQueueApply(QueueApply);
         tree.Root.SizeChanged += OnRootSizeChanged;
         tree.NodeAdded += OnNodeAdded;
-        foreach (Node node in Traverse(tree.Root)) TrackLandscapeNode(node);
         tree.ProcessFrame += OnProcessFrame;
         RenderingServer.FramePreDraw += OnFramePreDraw;
         QueueApply();
@@ -147,17 +134,6 @@ internal sealed class PortraitLayout
         _tree.NodeAdded -= OnNodeAdded;
         _tree.ProcessFrame -= OnProcessFrame;
         RenderingServer.FramePreDraw -= OnFramePreDraw;
-        _landscapeCombat.Detach();
-        _landscapeTopBar.Detach();
-        _landscapeMap.Detach();
-        _landscapeRewards.Detach();
-        _landscapeBetween.Detach();
-        _landscapeMenu.Detach();
-        _landscapeOverlays.Detach();
-        _landscapeGameOver.Detach();
-        _landscapeFtues.Detach();
-        _landscapeArchive.Detach();
-        _landscapeNeedsRestore = false;
         LandscapeSafeArea.RemoveHitPads(_hitTargets, _hitHolders);
         _portraitSettings.Clear();
         if (ReferenceEquals(_instance, this)) _instance = null;
@@ -221,11 +197,6 @@ internal sealed class PortraitLayout
     {
         SafeAreaCanvas.SetScreenFit(fit);
         if (_tree == null || !GodotObject.IsInstanceValid(_tree.Root) || SafeAreaCanvas.IsPortrait) return;
-        if (_landscapeNeedsRestore)
-        {
-            RestoreLandscapeFromPhone();
-            _landscapeNeedsRestore = false;
-        }
         UpdateWindowCanvas(_tree.Root);
         ApplyImmediate();
         QueueApply();
@@ -276,20 +247,14 @@ internal sealed class PortraitLayout
 
     private void OnNodeAdded(Node node)
     {
-        bool landscapeWatched = TrackLandscapeNode(node);
         _overlays.Track(node);
         // An ancient's rows and rewards window are sized as they are added so the game's opening tweens measure the final layout.
         if (node is Control added)
         {
             Window? root = _tree != null && GodotObject.IsInstanceValid(_tree.Root) ? _tree.Root : null;
             if (SafeAreaCanvas.IsPortrait && _between.LayoutOnAdd(added, root)) _needsRestore = true;
-            else if (!SafeAreaCanvas.IsPortrait)
-            {
-                float relicsBottom = _landscapeTopBar.CurrentRelicsBottomY();
-                if (_landscapeBetween.LayoutOnAdd(added, root, relicsBottom)) _landscapeNeedsRestore = true;
-            }
         }
-        if (node is NMainMenu or NSettingsScreen || landscapeWatched)
+        if (node is NMainMenu or NSettingsScreen)
         {
             QueueApply();
             return;
@@ -301,39 +266,10 @@ internal sealed class PortraitLayout
             QueueApply();
     }
 
-    private bool TrackLandscapeNode(Node node)
-    {
-        _landscapeCombat.Track(node);
-        _landscapeTopBar.Track(node);
-        _landscapeMap.Track(node);
-        _landscapeRewards.Track(node);
-        bool between = _landscapeBetween.Track(node);
-        bool menu = _landscapeMenu.Track(node);
-        bool overlays = _landscapeOverlays.Track(node, _tree?.Root);
-        bool gameOver = _landscapeGameOver.Track(node);
-        bool ftue = _landscapeFtues.Track(node);
-        bool archive = _landscapeArchive.Track(node);
-        return between || menu || overlays || gameOver || ftue || archive;
-    }
-
     private void OnProcessFrame()
     {
         if (_tree == null || !GodotObject.IsInstanceValid(_tree.Root)) return;
-        if (!SafeAreaCanvas.IsPortrait)
-        {
-            _landscapeTopBar.OnProcessFrame();
-            float relicsBottom = _landscapeTopBar.CurrentRelicsBottomY();
-            _landscapeCombat.OnProcessFrame(_tree, relicsBottom);
-            _landscapeMap.OnProcessFrame(_tree.Root);
-            _landscapeRewards.Apply();
-            _landscapeBetween.OnProcessFrame(_tree.Root, relicsBottom);
-            _landscapeMenu.OnProcessFrame(_tree.Root);
-            _landscapeOverlays.OnProcessFrame(_tree.Root);
-            _landscapeGameOver.OnProcessFrame(_tree.Root);
-            _landscapeFtues.OnProcessFrame(_tree.Root);
-            _landscapeArchive.OnProcessFrame(_tree.Root);
-            return;
-        }
+        if (!SafeAreaCanvas.IsPortrait) return;
         _needsRestore = true;
         float capHeight = ComputeCapHeight(_tree.Root);
         float relicBandHeight = CurrentRelicBandHeight(_tree.Root);
@@ -352,18 +288,11 @@ internal sealed class PortraitLayout
     {
         if (_tree == null || !GodotObject.IsInstanceValid(_tree.Root))
             return;
-        if (SafeAreaCanvas.IsPortrait)
-        {
-            // The game's opening tweens run after ProcessFrame and before the frame is drawn.
-            KeepRunBarsInPlace();
-            _between.OnFramePreDraw(_tree.Root);
-            _combat.OnFramePreDraw(_tree);
-        }
-        else
-        {
-            _landscapeCombat.OnFramePreDraw(_tree);
-            _landscapeBetween.OnFramePreDraw(_tree.Root);
-        }
+        if (!SafeAreaCanvas.IsPortrait) return;
+        // The game's opening tweens run after ProcessFrame and before the frame is drawn.
+        KeepRunBarsInPlace();
+        _between.OnFramePreDraw(_tree.Root);
+        _combat.OnFramePreDraw(_tree);
     }
 
     internal static float ComputeCapHeight(Window root)
@@ -414,28 +343,10 @@ internal sealed class PortraitLayout
         {
             if (_needsRestore)
             {
-                RestoreLandscapeFromPhone();
                 RestoreLandscape(_tree.Root);
                 _needsRestore = false;
             }
-            _landscapeNeedsRestore = true;
-            _landscapeCombat.SetEnabled(true);
-            _landscapeTopBar.Apply(_tree.Root);
-            float relicsBottom = _landscapeTopBar.CurrentRelicsBottomY();
-            _landscapeMap.Apply(_tree.Root);
-            _landscapeRewards.Apply();
-            _landscapeBetween.Apply(_tree.Root, relicsBottom);
-            _landscapeMenu.Apply(_tree.Root);
-            _landscapeOverlays.Apply(_tree.Root);
-            _landscapeGameOver.Apply(_tree.Root);
-            _landscapeFtues.Apply(_tree.Root);
-            _landscapeArchive.Apply(_tree.Root);
             return;
-        }
-        if (_landscapeNeedsRestore)
-        {
-            RestoreLandscapeFromPhone();
-            _landscapeNeedsRestore = false;
         }
         _needsRestore = true;
         float canvasHeight = Math.Max(_tree.Root.GetVisibleRect().Size.Y, SafeAreaCanvas.MinPortraitHeight);
@@ -474,20 +385,6 @@ internal sealed class PortraitLayout
                     _overlays.ApplyNode(control, typeName, capHeight, _tree.Root.GetVisibleRect().Size);
             }
         }
-    }
-
-    private void RestoreLandscapeFromPhone()
-    {
-        _landscapeCombat.SetEnabled(false);
-        _landscapeTopBar.Restore();
-        _landscapeMap.Restore();
-        _landscapeRewards.Restore();
-        _landscapeBetween.Restore();
-        _landscapeMenu.Restore();
-        _landscapeOverlays.Restore();
-        _landscapeGameOver.Restore();
-        _landscapeFtues.Restore();
-        _landscapeArchive.Restore();
     }
 
     private void RestoreLandscape(Node root)
@@ -1705,15 +1602,6 @@ internal sealed class PortraitLayout
             _relicOriginalPos.Remove(id);
             _relicPages.Remove(id);
         }
-        _landscapeCombat.PruneDead();
-        _landscapeTopBar.PruneDead();
-        _landscapeMap.PruneDead();
-        _landscapeBetween.PruneDead();
-        _landscapeMenu.PruneDead();
-        _landscapeOverlays.PruneDead();
-        _landscapeGameOver.PruneDead();
-        _landscapeFtues.PruneDead();
-        _landscapeArchive.PruneDead();
         _combat.PruneDead();
         _between.PruneDead();
         _fit.PruneDead();

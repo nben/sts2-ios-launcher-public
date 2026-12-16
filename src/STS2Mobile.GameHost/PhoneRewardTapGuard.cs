@@ -56,6 +56,7 @@ internal sealed class PhoneRewardTapGuard
 
     internal static void LabelSkipRewards(Control screen)
     {
+        if (!SafeAreaCanvas.IsPortrait) return;
         if (screen.GetNodeOrNull<Control>("ProceedButton") is { } button &&
             button.GetType().GetProperty("IsSkip")?.GetValue(button) is true &&
             button.GetNodeOrNull<MegaLabel>("%Label") is { } label)
@@ -68,7 +69,7 @@ internal sealed class PhoneRewardTapGuard
 
     public void OnNodeAdded(Node node)
     {
-        if (_failed || node.GetType().FullName != ScreenTypeName) return;
+        if (_failed || !SafeAreaCanvas.IsPortrait || node.GetType().FullName != ScreenTypeName) return;
         ulong id = node.GetInstanceId();
         if (_screens.ContainsKey(id)) return;
         _screens[id] = new ScreenState();
@@ -78,6 +79,11 @@ internal sealed class PhoneRewardTapGuard
     public void OnProcessFrame()
     {
         if (_failed || _screens.Count == 0) return;
+        if (!SafeAreaCanvas.IsPortrait)
+        {
+            foreach (ScreenState state in _screens.Values) Unblock(state);
+            return;
+        }
         try
         {
             List<ulong>? dead = null;
@@ -98,6 +104,17 @@ internal sealed class PhoneRewardTapGuard
             GD.PrintErr("Phone reward tap guard: turned off after an error: ", error);
             // Turned off, it would never give back the rows it blocked, and the rewards could not be taken.
             foreach (ScreenState state in _screens.Values) Unblock(state);
+        }
+    }
+
+    /// <summary>Gives every blocked reward row back to the game.</summary>
+    public void Suspend()
+    {
+        foreach (ScreenState state in _screens.Values)
+        {
+            Unblock(state);
+            state.LastPositions.Clear();
+            state.HeldUntil.Clear();
         }
     }
 

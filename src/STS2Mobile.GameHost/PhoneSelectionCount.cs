@@ -9,6 +9,8 @@ internal static class PhoneSelectionCount
 {
     public static void Attach(Control screen)
     {
+        const string attachedMeta = "phone_selection_count";
+        if (screen.HasMeta(attachedMeta)) return;
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         Type type = screen.GetType();
         object? prefs = type.GetField("_prefs", flags)?.GetValue(screen);
@@ -30,6 +32,7 @@ internal static class PhoneSelectionCount
         }
 
         // Preview cancellation can clear the selection without another grid press.
+        screen.SetMeta(attachedMeta, true);
         SceneTree tree = screen.GetTree();
         tree.ProcessFrame += Refresh;
         screen.TreeExiting += () => tree.ProcessFrame -= Refresh;
