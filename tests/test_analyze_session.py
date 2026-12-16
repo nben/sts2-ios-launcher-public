@@ -81,10 +81,10 @@ class AnalyzeSessionTests(unittest.TestCase):
         self.assertIn("in play: managed heap max 50 MB, footprint max 900 MB", text)
         self.assertIn("300 ms at 10 s in fight NIBBITS", text)
 
-    def test_older_lines_tagged_proof_without_the_later_fields_still_parse(self):
+    def test_lines_without_thermal_or_battery_fields_parse(self):
         _, samples, _ = analyze_session.parse([
-            "[proof] launcher-ready ms=1",
-            "[proof] ms=3000 fps=60 process_ms=17.1 static_mb=0 managed_mb=67",
+            "[stats] launcher-ready ms=1",
+            "[stats] ms=3000 fps=60 process_ms=17.1 static_mb=0 managed_mb=67",
         ])
         self.assertEqual(samples[0]["managed_mb"], 67)
         self.assertEqual(samples[0]["thermal"], -1)

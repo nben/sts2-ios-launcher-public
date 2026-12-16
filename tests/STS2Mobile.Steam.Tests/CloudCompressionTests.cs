@@ -23,9 +23,8 @@ public sealed class CloudCompressionTests
     }
 
     [Fact]
-    public void WithNoListedSizeTheFixedCapApplies()
+    public void WithNoListedSizeAFileUnzips()
     {
-        Assert.Equal(256L * 1024 * 1024, CloudCompression.DefaultMaxBytes);
         var (zipped, _) = CloudCompression.Compress(Raw);
         Assert.Equal(Raw, CloudCompression.Decompress(zipped));
     }

@@ -33,10 +33,14 @@ public static class GameAssemblyBuilder
     /// </param>
     /// <param name="modsOn">
     /// The launcher's mods switch is on, so <c>sts2.dll</c> also takes the launcher's switch as the game's mods agreement
-    /// (<see cref="ModLoaderPatches.AgreeToMods"/>). <c>sts2.unmodded.dll</c> never does.
+    /// (<see cref="ModLoaderPatches.AgreeToMods"/>) and is marked updatable (<see cref="ModLoaderPatches.MarkUpdatable"/>).
+    /// <c>sts2.unmodded.dll</c> never is.
     /// </param>
     public static BuiltGame Build(string inputFolder, IReadOnlyList<BuiltInModInput> mods, string outputFolder, bool tolerant = false, bool modsOn = false)
     {
+        Version? harmony;
+        using (var original = ModuleDefinition.ReadModule(Path.Combine(inputFolder, GameProfile.GameAssembly)))
+            harmony = original.AssemblyReferences.FirstOrDefault(r => r.Name == "0Harmony")?.Version;
         using var resolver = new PreparationAssemblyResolver(inputFolder);
         using var platform = ReadEmbedded(Platform);
         using var patched = new MemoryStream();
@@ -50,18 +54,22 @@ public static class GameAssemblyBuilder
         resolver.Register(game);
         game.Write(Path.Combine(outputFolder, "sts2.unmodded.dll"));
         var woven = BuiltInModStage.Weave(game, platform, mods, resolver);
-        if (modsOn) changes.AddRange(ModLoaderPatches.AgreeToMods(game, platform, tolerant));
+        if (modsOn)
+        {
+            changes.AddRange(ModLoaderPatches.AgreeToMods(game, platform, tolerant));
+            changes.Add(ModLoaderPatches.MarkUpdatable(game));
+        }
         string destination = Path.Combine(outputFolder, GameProfile.GameAssembly);
         game.Write(destination);
         using (var check = ModuleDefinition.ReadModule(destination))
             if (check.GetTypeReferences().Any(r => r.Scope.Name.StartsWith("Sentry") || r.Scope.Name == "0Harmony" || r.Namespace.StartsWith("HarmonyLib") || r.Namespace == "Sentry" || r.Namespace.StartsWith("Sentry.")))
                 throw new InvalidOperationException("Removed SDK metadata remains.");
-        return new BuiltGame(changes, retainedTypes, scriptTypes, BuiltInModStage.WriteOutputs(woven, outputFolder), outcomes);
+        return new BuiltGame(changes, retainedTypes, scriptTypes, BuiltInModStage.WriteOutputs(woven, outputFolder, harmony), outcomes);
     }
 
     /// <summary>Every patch, in the order they are applied. The order is part of the output: imports get their tokens as they are made.</summary>
     private static IEnumerable<PatchStep> Steps(ModuleDefinition gameAdapters) =>
-        StartupPatches.Steps.Concat(ModLoaderPatches.Steps).Concat(UploadPatches.Steps).Concat(PhonePatches.Steps)
+        StartupPatches.Steps.Append(UnlockAllPatch.Step).Concat(ModLoaderPatches.Steps).Concat(UploadPatches.Steps).Concat(PhonePatches.Steps)
             .Concat(NetworkPatches.Steps).Concat(SentryRemoval.Steps).Concat(AdapterPatches.Steps(gameAdapters));
 
     /// <summary>The patches' names, in order, with whether the game cannot run without each: the short list a build has to fit.</summary>
@@ -148,7 +156,7 @@ public static class BuiltInModStage
                     packSha = Sha256File.Of(packPath);
                     if (packSha != entry.PckSha256) throw new WeaveException($"{entry.Id}: .pck hash does not match its pin.");
                     using var pack = File.OpenRead(packPath);
-                    ModImport.CheckPack(pack);
+                    ModImport.CheckWovenPack(pack);
                 }
                 else if (entry.PckPath != null || entry.PckSha256 != null)
                     throw new WeaveException($"{entry.Id}: a .pck was supplied but not declared in the manifest.");
@@ -161,7 +169,9 @@ public static class BuiltInModStage
     }
 
     /// <summary>Writes each mod copy without Harmony, and the catalog the app reads.</summary>
-    public static List<BuiltMod> WriteOutputs(IReadOnlyList<WovenMod> woven, string outputFolder)
+    /// <param name="gameHarmony">The Harmony version the game's own assembly refers to, which mods that are not woven are built
+    /// against; the prepared assembly no longer names it.</param>
+    public static List<BuiltMod> WriteOutputs(IReadOnlyList<WovenMod> woven, string outputFolder, Version? gameHarmony)
     {
         var built = new List<BuiltMod>();
         var catalog = new JsonArray();
@@ -191,7 +201,7 @@ public static class BuiltInModStage
                 ["pckSha256"] = packSha,
             });
         }
-        var document = new JsonObject { ["mods"] = catalog };
+        var document = new JsonObject { ["mods"] = catalog, ["harmony"] = gameHarmony?.ToString() };
         File.WriteAllText(Path.Combine(outputFolder, GameFolder.ModCatalog), document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
         return built;
     }

@@ -1,0 +1,13 @@
+<Project Sdk="Godot.NET.Sdk/4.5.1">
+  <!-- A mod with a scene whose script is a class of its own assembly, built with the mod template's SDK so Godot's source
+       generators give the class its script path and engine glue. build-package.sh makes its zip ("Test mods" in
+       BUILDING.md). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>ScriptScene</AssemblyName>
+    <RootNamespace>ScriptScene</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" />
+  </ItemGroup>
+</Project>

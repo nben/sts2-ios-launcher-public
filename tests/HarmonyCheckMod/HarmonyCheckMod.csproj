@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A mod built as desktop mods are, to check on the simulator that imported mods run with Harmony itself ("Test mods"
+       in BUILDING.md): its DLL and manifest are zipped unchanged. It names its game targets as strings, so it builds with no
+       game file. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>HarmonyCheck</AssemblyName>
+    <RootNamespace>HarmonyCheck</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" />
+    <PackageReference Include="GodotSharp" Version="4.5.1" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="HarmonyCheck.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

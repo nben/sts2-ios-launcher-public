@@ -58,7 +58,7 @@ public sealed class SteamOnlyHandler : DelegatingHandler
                 break;
             case CloudStorageAccess.Upload:
                 if (request.Method != HttpMethod.Put && request.Method != HttpMethod.Post)
-                    throw new NetworkPolicyException(NetworkPolicyFailure.Method);
+                    throw new NetworkPolicyException(NetworkPolicyFailure.Method, SteamNetworkPolicy.DescribeDestination(request.RequestUri));
                 if (!SteamNetworkPolicy.IsCloudStorage(request.RequestUri))
                     SteamNetworkPolicy.RequireAllowed(request.RequestUri);
                 break;
@@ -70,15 +70,19 @@ public sealed class SteamOnlyHandler : DelegatingHandler
         if (request.Headers.Host is { } host &&
             !string.Equals(host, request.RequestUri!.IdnHost, StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(host, request.RequestUri.IdnHost + ":443", StringComparison.OrdinalIgnoreCase))
-            throw new NetworkPolicyException(NetworkPolicyFailure.HostOverride);
+            throw new NetworkPolicyException(NetworkPolicyFailure.HostOverride, SteamNetworkPolicy.DescribeDestination(request.RequestUri));
     }
 
     private static HttpResponseMessage RejectRedirect(HttpResponseMessage response)
     {
         if ((int)response.StatusCode is >= 300 and <= 399)
         {
+            Uri? location = response.Headers.Location;
+            if (location != null && !location.IsAbsoluteUri && response.RequestMessage?.RequestUri is { } origin)
+                Uri.TryCreate(origin, location, out location);
+            string? destination = location != null ? SteamNetworkPolicy.DescribeDestination(location) : null;
             response.Dispose();
-            throw new NetworkPolicyException(NetworkPolicyFailure.Redirect);
+            throw new NetworkPolicyException(NetworkPolicyFailure.Redirect, destination);
         }
         return response;
     }

@@ -25,17 +25,13 @@ STARTUP_ARGUMENTS = ["--log-file", "user://full-game-startup.log"]
 VERBOSE_VARIABLE = "STS2_FULL_GAME_VERBOSE"
 # The single icon image the asset catalog keeps; Xcode makes every smaller size from it.
 APP_ICON = "AppIcon-1024.png"
-# This build does not request camera or photo-library access. The microphone is used only by QuickMatch's
-# voice chat (native/voice_audio.mm), asked for the first time the player turns their mic on in a match, so a
-# build carrying QuickMatch gets this text in place of the engine template's, and a build without it gets none.
-UNUSED_PURPOSE_KEYS = ("NSCameraUsageDescription", "NSPhotoLibraryUsageDescription", "NSMicrophoneUsageDescription")
+ICON_SIDE = 1024
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+UNUSED_PURPOSE_KEYS = ("NSCameraUsageDescription", "NSPhotoLibraryUsageDescription")
 MICROPHONE_KEY = "NSMicrophoneUsageDescription"
-MICROPHONE_PURPOSE = (
-    "Voice chat with your Quick Match teammates. The microphone is used only while you turn your mic "
-    "on in a match, and your voice goes only to the other players of that match."
-)
-# The built-in voice chat's mod, as ./setup.sh stages it (tools/setup_ios.py).
-VOICE_MOD = ROOT / ".tools/builtin-mods/QuickMatch.dll"
+MICROPHONE_PURPOSE = "Mods can use the microphone for voice chat with other players."
+FACE_ID_KEY = "NSFaceIDUsageDescription"
+FACE_ID_PURPOSE = "Face ID unlocks your Steam sign-in before the app uses Steam."
 
 # Host-owned native sources under src/STS2Mobile.FullGame/native that the app must define.
 NATIVE_SOURCES = ("fmod_static_plugins.cpp",)
@@ -45,16 +41,22 @@ NATIVE_UNITS = {
     "orientation_guard.mm": ("B55555555555555555555555", "B66666666666666666666666", "sourcecode.cpp.objcpp"),
     "power_state.mm": ("B77777777777777777777777", "B88888888888888888888888", "sourcecode.cpp.objcpp"),
     "scene_lifecycle.mm": ("B99999999999999999999999", "BAAAAAAAAAAAAAAAAAAAAAAA", "sourcecode.cpp.objcpp"),
+    "steam_profile.mm": ("C1D2E3F40000000000000001", "C1D2E3F40000000000000002", "sourcecode.cpp.objcpp"),
     "mod_import.mm": ("BBBBBBBBBBBBBBBBBBBBBBBB", "BCCCCCCCCCCCCCCCCCCCCCCC", "sourcecode.cpp.objcpp"),
     "game_files.mm": ("BDDDDDDDDDDDDDDDDDDDDDDD", "BEEEEEEEEEEEEEEEEEEEEEEE", "sourcecode.cpp.objcpp"),
     "setup_overlay.mm": ("BFFFFFFFFFFFFFFFFFFFFFFF", "C00000000000000000000000", "sourcecode.cpp.objcpp"),
     "voice_audio.mm": ("C11111111111111111111111", "C22222222222222222222222", "sourcecode.cpp.objcpp"),
+    "gpu_watch.mm": ("C33333333333333333333333", "C44444444444444444444444", "sourcecode.cpp.objcpp"),
+    "app_version.mm": ("C55555555555555555555555", "C66666666666666666666666", "sourcecode.cpp.objcpp"),
+    "haptics.mm": ("C77777777777777777777777", "C88888888888888888888888", "sourcecode.cpp.objcpp"),
+    "file_share.mm": ("C99999999999999999999999", "CAAAAAAAAAAAAAAAAAAAAAAA", "sourcecode.cpp.objcpp"),
+    "appearance.mm": ("CBBBBBBBBBBBBBBBBBBBBBBB", "CCCCCCCCCCCCCCCCCCCCCCCC", "sourcecode.cpp.objcpp"),
 }
 PHASE_FILES = {"Sources": NATIVE_UNITS}
 # iOS 27 stops an app built with its SDK during launch unless it uses the scene life cycle. The class
 # is defined in native/scene_lifecycle.mm and moves the engine's window onto the scene.
 SCENE_DELEGATE_CLASS = "STS2SceneDelegate"
-EXPORT_PROFILE = "godot-4.5.1-ios-full-game-export-v9"
+EXPORT_PROFILE = "godot-4.5.1-ios-full-game-export-v10"
 TRANSFORMATIONS = [
     "Persist the full-game startup log; verbose engine logging only on request.",
     "Use a plain launch screen and a single opaque asset-catalog icon.",
@@ -64,8 +66,13 @@ TRANSFORMATIONS = [
     "Compile the orientation guard that answers iOS on the app delegate level: portrait launcher, landscape game.",
     "Compile the power state reader and the launch-time render resolution choice.",
     "Adopt the scene life cycle iOS 27 requires; the scene delegate takes over the engine window.",
-    'Compile the Files picker behind the Mods screen\'s "Add mod from Files" button.',
-    "Compile QuickMatch's voice audio; the microphone text only in a build that carries QuickMatch.",
+    "Compile the Files picker behind Mods (Import from Files / Add mod from Files) and Save backups (Import saves).",
+    "Compile the native iOS Share Sheet bridge for sharing game logs and exported save archives.",
+    "Compile voice audio for imported mods and describe microphone access.",
+    "Compile the app version reader for the launcher's About screen.",
+    "Compile native iOS haptics feedback for launcher interactions.",
+    "Compile the native iOS appearance bridge for Light/Dark System Appearance and override.",
+    "Offer the app in Open In and the Share Sheet for .zip files, imported as mods.",
 ]
 
 
@@ -137,6 +144,16 @@ def use_single_opaque_icon(icon_set: Path) -> None:
     )
 
 
+def use_local_icon(source: Path) -> None:
+    """The icon named in .local/signing.json, in place of the project's."""
+    if not source.is_file():
+        raise ValueError(f"The app icon named in .local/signing.json is missing: {source}")
+    data = source.read_bytes()
+    if len(data) < 24 or data[:8] != PNG_SIGNATURE or struct.unpack(">II", data[16:24]) != (ICON_SIDE, ICON_SIDE):
+        raise ValueError(f"The app icon must be a 1024 x 1024 PNG: {source}")
+    (EXPORT / "FullGame/Images.xcassets/AppIcon.appiconset" / APP_ICON).write_bytes(opaque_png(data))
+
+
 def unfilter_row(kind: int, line: bytearray, previous: bytearray, step: int) -> None:
     """Undo one PNG scanline filter in place (PNG specification, section 9)."""
     if kind == 0:
@@ -166,22 +183,35 @@ def opaque_png(data: bytes) -> bytes:
     """Return an 8-bit RGBA PNG composed over black as an 8-bit RGB PNG.
 
     Apple's tools refuse an app icon with an alpha channel. iOS already shows transparent icon
-    pixels as black, so the icon looks as it did on the phone before."""
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
+    pixels as black, so the icon looks the same."""
+    if data[:8] != PNG_SIGNATURE:
         raise ValueError("The app icon is not a PNG")
     chunks, position = [], 8
     while position < len(data):
+        if position + 12 > len(data):
+            raise ValueError("Corrupt app icon PNG")
         length, kind = struct.unpack(">I4s", data[position : position + 8])
-        chunks.append((kind, data[position + 8 : position + 8 + length]))
-        position += 12 + length
+        end = position + 8 + length
+        if end + 4 > len(data):
+            raise ValueError("Corrupt app icon PNG")
+        chunks.append((kind, data[position + 8 : end]))
+        position = end + 4
+    if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13:
+        raise ValueError("Corrupt app icon PNG")
     width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
-    if chunks[0][0] != b"IHDR" or (depth, interlace) != (8, 0) or color not in (2, 6):
+    if (depth, interlace) != (8, 0) or color not in (2, 6):
         raise ValueError("Unsupported app icon PNG: expected 8-bit RGB or RGBA without interlacing")
+    if not (0 < width <= ICON_SIDE and 0 < height <= ICON_SIDE):
+        raise ValueError(f"The app icon must be at most {ICON_SIDE} x {ICON_SIDE}")
     if color == 2:
         return data
-    raw = zlib.decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"))
     stride = width * 4
-    if len(raw) != height * (stride + 1):
+    expected = height * (stride + 1)
+    try:
+        raw = zlib.decompressobj().decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"), expected + 1)
+    except zlib.error:
+        raise ValueError("Corrupt app icon PNG") from None
+    if len(raw) != expected:
         raise ValueError("Corrupt app icon PNG")
     previous, rows = bytearray(stride), bytearray()
     for row in range(height):
@@ -208,11 +238,11 @@ def opaque_png(data: bytes) -> bytes:
     )
 
 
-def fill_purpose_strings(properties: dict, with_voice: bool) -> None:
+def fill_purpose_strings(properties: dict) -> None:
     for key in UNUSED_PURPOSE_KEYS:
         properties.pop(key, None)
-    if with_voice:
-        properties[MICROPHONE_KEY] = MICROPHONE_PURPOSE
+    properties[MICROPHONE_KEY] = MICROPHONE_PURPOSE
+    properties[FACE_ID_KEY] = FACE_ID_PURPOSE
 
 
 def keep_exported_symbols(text: str) -> str:
@@ -250,6 +280,28 @@ def adopt_scene_lifecycle(properties: dict) -> None:
     if existing is not None and existing != manifest:
         raise ValueError("The export already declares a different scene manifest")
     properties["UIApplicationSceneManifest"] = manifest
+
+
+ZIP_DOCUMENT_TYPE = {
+    "CFBundleTypeName": "Mod archive",
+    "CFBundleTypeRole": "Viewer",
+    # Offered in Open In and the Share Sheet, never made the default app for .zip files.
+    "LSHandlerRank": "Alternate",
+    "LSItemContentTypes": ["public.zip-archive"],
+}
+
+
+def accept_zip_documents(properties: dict) -> None:
+    """Let iOS hand the app a .zip, which the scene delegate passes to the mod importer.
+
+    iOS copies the file into the app rather than letting it open the original in place."""
+    existing = properties.get("CFBundleDocumentTypes")
+    if existing is not None and existing != [ZIP_DOCUMENT_TYPE]:
+        raise ValueError("The export already declares document types")
+    if properties.get("LSSupportsOpeningDocumentsInPlace") is True:
+        raise ValueError("The export opens documents in place")
+    properties["CFBundleDocumentTypes"] = [ZIP_DOCUMENT_TYPE]
+    properties["LSSupportsOpeningDocumentsInPlace"] = False
 
 
 def add_native_source(name: str) -> None:
@@ -293,12 +345,15 @@ def prepare() -> None:
         raise ValueError("Sentry dependency in generated full-game project")
     properties["godot_cmdline"] = startup_arguments()
     text = use_app_store_launch_packaging(text, properties)
-    fill_purpose_strings(properties, VOICE_MOD.is_file())
+    fill_purpose_strings(properties)
     adopt_scene_lifecycle(properties)
+    accept_zip_documents(properties)
     text = keep_exported_symbols(text)
     text = add_host_files(text)
     settings = local_settings()
     text = configure_project(text, settings)
+    if "icon" in settings:
+        use_local_icon(ROOT / settings["icon"])
     project.write_text(text)
     info.write_bytes(plistlib.dumps(properties, sort_keys=False))
     profile = {

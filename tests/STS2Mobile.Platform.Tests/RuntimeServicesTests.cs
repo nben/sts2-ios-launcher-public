@@ -1,3 +1,5 @@
+using STS2Mobile.ModApi;
+
 namespace STS2Mobile.Platform.Tests;
 
 // RuntimeServices binds once until unbound, so each fact starts unbound. Facts in one class do not run at the same time.
@@ -31,6 +33,19 @@ public class RuntimeServicesTests
     }
 
     [Fact]
+    public async Task AnAnswerFromTheStoredSignInPassesWithoutWaiting()
+    {
+        // What the launcher binds: the stored sign-in's confirmed ownership, with no connection, so the game also starts offline.
+        RuntimeServices.BindOwnershipVerifier(() => Task.FromResult(true));
+        RuntimeServices.BindAccount(76561198000000001, "Stored Name");
+        Task<bool> check = RuntimeServices.RequireOwnershipAsync();
+        Assert.True(check.IsCompletedSuccessfully);
+        Assert.True(await check);
+        Assert.Equal(76561198000000001ul, RuntimeServices.GetLocalPlayerId());
+        Assert.Equal("Stored Name", RuntimeServices.GetPlayerName(76561198000000001));
+    }
+
+    [Fact]
     public void PlayerNamesComeFromTheBoundAccountOnly()
     {
         Assert.Throws<InvalidOperationException>(() => RuntimeServices.GetLocalPlayerId());
@@ -43,20 +58,53 @@ public class RuntimeServicesTests
     }
 
     [Fact]
+    public void TheProgressHookRunsOnceAndAFailedStartDropsIt()
+    {
+        int runs = 0;
+        RuntimeServices.ProgressLoaded();
+        RuntimeServices.WhenProgressLoaded(() => runs++);
+        RuntimeServices.ProgressLoaded();
+        RuntimeServices.ProgressLoaded();
+        Assert.Equal(1, runs);
+
+        RuntimeServices.WhenProgressLoaded(() => runs++);
+        RuntimeServices.Unbind();
+        RuntimeServices.ProgressLoaded();
+        Assert.Equal(1, runs);
+    }
+
+    [Fact]
+    public void ALaunchWithoutSteamMultiplayerBindsNoLobbiesButStillTheVoiceDevice()
+    {
+        RuntimeServices.BindAccount(76561198000000001, "owner-account");
+        RuntimeServices.BindLobbies(null);
+        Assert.Null(Multiplayer.Lobbies);
+        Assert.NotNull(Multiplayer.Voice);
+        RuntimeServices.Unbind();
+    }
+
+    [Fact]
     public void OtherPlayersInALobbyGetTheirSteamNames()
     {
         RuntimeServices.BindAccount(76561198000000001, "owner-account");
-        RuntimeServices.BindLobbies(new NamedLobbies());
+        var lobbies = new NamedLobbies();
+        RuntimeServices.BindLobbies(lobbies);
+        Assert.Same(lobbies, Multiplayer.Lobbies);
+        var voice = Assert.IsAssignableFrom<IVoiceDevice>(Multiplayer.Voice);
+        Assert.Equal(MicrophoneState.Unsupported, voice.CaptureState);
+        Assert.False(voice.StartCapture());
+        Assert.Equal(0, voice.ReadCapture(new short[160]));
         Assert.Throws<InvalidOperationException>(() => RuntimeServices.BindLobbies(new NamedLobbies()));
         Assert.Equal("owner-account", RuntimeServices.GetPlayerName(76561198000000001));
         Assert.Equal("Friend Name", RuntimeServices.GetPlayerName(76561198000000002));
         Assert.Equal("[unknown]", RuntimeServices.GetPlayerName(76561198000000003));
 
         RuntimeServices.Unbind();
-        Assert.Null(RuntimeServices.Lobbies);
+        Assert.Null(Multiplayer.Lobbies);
+        Assert.Null(Multiplayer.Voice);
     }
 
-    private sealed class NamedLobbies : IPhoneLobbies
+    private sealed class NamedLobbies : ISteamLobbies
     {
         public ulong LocalId => 76561198000000001;
         public event Action<LobbyUpdate>? Changed { add { } remove { } }
@@ -74,5 +122,6 @@ public class RuntimeServicesTests
         public IReadOnlyList<ulong> Members(ulong lobby) => [];
         public bool SendChat(ulong lobby, byte[] data, int length, ulong target) => false;
         public string? MemberName(ulong member) => member == 76561198000000002 ? "Friend Name" : null;
+        public bool BlockedOnSteam(ulong player) => false;
     }
 }

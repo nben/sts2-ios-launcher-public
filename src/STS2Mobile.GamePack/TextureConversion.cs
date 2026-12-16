@@ -95,7 +95,7 @@ public sealed class TextureConversion(string gameFolder, string packSha256, IRea
 
     private static string Quote(string name)
     {
-        // Nothing on v0.111.0 needs escaping. One that did would otherwise change the pack without saying so.
+        // No texture name in a supported build needs escaping. One that did would otherwise change the pack without saying so.
         foreach (char letter in name)
             if (letter is '"' or '\\' or < ' ' or > '~') throw new PackException("A texture name needs escaping: " + name);
         return "\"" + name + "\"";

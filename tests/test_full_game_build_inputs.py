@@ -32,6 +32,32 @@ class FullGameBuildInputTests(unittest.TestCase):
         (self.root / "tools/setup_ios.py").write_text("shared")
         self.assertEqual(list(inputs.snapshot(self.root)), ["tools/setup_ios.py"])
 
+    def test_snapshot_tracks_patcher_pack_native_and_fonts_but_not_generated_icon_import(self):
+        for rel in (
+            "src/STS2Mobile.GamePatcher/Weaver.cs",
+            "src/STS2Mobile.GamePack/native/texture_encoder.cpp",
+            "src/STS2Mobile.FullGame/fonts/Face.ttf",
+            "src/STS2Mobile.FullGame/fonts/Face.otf",
+            "src/STS2Mobile.FullGame/fonts/Face.ttf.import",
+            "src/STS2Mobile.FullGame/fonts/Face-OFL.txt",
+            "src/STS2Mobile.FullGame/icon.png.import",
+            "src/STS2Mobile.GamePatcher/notes.txt",
+        ):
+            path = self.root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        self.assertEqual(
+            sorted(inputs.snapshot(self.root)),
+            [
+                "src/STS2Mobile.FullGame/fonts/Face-OFL.txt",
+                "src/STS2Mobile.FullGame/fonts/Face.otf",
+                "src/STS2Mobile.FullGame/fonts/Face.ttf",
+                "src/STS2Mobile.FullGame/fonts/Face.ttf.import",
+                "src/STS2Mobile.GamePack/native/texture_encoder.cpp",
+                "src/STS2Mobile.GamePatcher/Weaver.cs",
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

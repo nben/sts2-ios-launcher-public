@@ -6,7 +6,7 @@ using STS2Mobile.Steam.Network;
 namespace STS2Mobile.Steam.Depot;
 
 /// <summary>
-/// One depot manifest and its chunks from Steam's content servers, for the signed-in owner. Every request goes through the
+/// One depot manifest and its chunks from Steam's content servers, for the signed-in owner: the game's files or a Workshop upload. Every request goes through the
 /// connection's <see cref="SteamOnlyHandler"/>, so <c>NETWORK.md</c> holds: a server the policy would refuse is never tried.
 /// </summary>
 public sealed class SteamDepot : IDepotChunkSource, IDisposable
@@ -34,13 +34,13 @@ public sealed class SteamDepot : IDepotChunkSource, IDisposable
         Task.Run(async () =>
         {
             var keyResult = await connection.Apps.GetDepotDecryptionKey(depotId, appId).ToTask().WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (keyResult.Result != EResult.OK) throw new UnauthorizedAccessException("Steam refused the game's depot key: " + keyResult.Result);
+            if (keyResult.Result != EResult.OK) throw new UnauthorizedAccessException("Steam refused the depot's key: " + keyResult.Result);
             var content = connection.Content;
             var servers = (await content.GetServersForSteamPipe().WaitAsync(cancellationToken).ConfigureAwait(false))
                 .Where(server => IsUsable(server, appId)).OrderBy(server => server.WeightedLoad).Take(MaxServers).ToList();
             if (servers.Count == 0) throw new InvalidOperationException("Steam offered no content server this app may use.");
             ulong code = await connection.Content.GetManifestRequestCode(depotId, appId, manifestId, branch).WaitAsync(cancellationToken).ConfigureAwait(false);
-            if (code == 0) throw new UnauthorizedAccessException("Steam refused the game's file list.");
+            if (code == 0) throw new UnauthorizedAccessException("Steam refused the depot's file list.");
             var cdn = new Client(connection.Client);
             try
             {
@@ -61,7 +61,7 @@ public sealed class SteamDepot : IDepotChunkSource, IDisposable
             try
             {
                 var manifest = await cdn.DownloadManifestAsync(depotId, manifestId, code, servers[index], key).WaitAsync(cancellationToken).ConfigureAwait(false);
-                if (manifest.FilenamesEncrypted && !manifest.DecryptFilenames(key)) throw new InvalidDataException("The game's file list could not be read.");
+                if (manifest.FilenamesEncrypted && !manifest.DecryptFilenames(key)) throw new InvalidDataException("The depot's file list could not be read.");
                 return manifest;
             }
             catch (Exception) when (index + 1 < servers.Count && !cancellationToken.IsCancellationRequested) { }

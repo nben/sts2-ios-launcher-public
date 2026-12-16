@@ -22,6 +22,8 @@ public static class PackFormat
     public const uint RelativeFileBase = 2;
     /// <summary>Far above any real resource path, so a corrupt length cannot make the reader swallow the file.</summary>
     public const int MaxNameLength = 16384;
+    /// <summary>Far above any real pack entry count, bounding directory allocation before reading entries.</summary>
+    public const int MaxEntries = 1_000_000;
     /// <summary>Copying a pack through this much memory at a time is what keeps 2 GB out of the app's footprint.</summary>
     public const int CopyBufferBytes = 1024 * 1024;
 }
@@ -85,21 +87,28 @@ public sealed class PackReader : IDisposable
         if (magic != PackFormat.Magic || version != PackFormat.Version || major != PackFormat.EngineMajor || minor != PackFormat.EngineMinor
             || patch != PackFormat.EnginePatch || flags != PackFormat.RelativeFileBase)
             throw new PackException("Unsupported pack header");
+        if (fileBase < PackFormat.HeaderSize || fileBase > stream.Length
+            || directory < PackFormat.HeaderSize || directory > stream.Length - 4)
+            throw new PackException("Invalid pack directory");
         stream.Seek(directory, SeekOrigin.Begin);
         int count = reader.ReadInt32();
+        if (count < 0 || count > PackFormat.MaxEntries || (long)count * 41 > stream.Length - stream.Position)
+            throw new PackException("Invalid pack entry count");
         var entries = new List<PackEntry>(count);
         var names = new HashSet<string>(StringComparer.Ordinal);
         for (int index = 0; index < count; index++)
         {
+            if (stream.Length - stream.Position < 4) throw new PackException("Truncated pack directory");
             int length = reader.ReadInt32();
-            if (length is <= 0 or >= PackFormat.MaxNameLength) throw new PackException("Invalid resource name length");
+            if (length is <= 0 or >= PackFormat.MaxNameLength || stream.Length - stream.Position < (long)length + 36)
+                throw new PackException("Invalid resource name length");
             string name = Encoding.UTF8.GetString(reader.ReadBytes(length)).TrimEnd('\0');
             long offset = reader.ReadInt64(), size = reader.ReadInt64();
             byte[] md5 = reader.ReadBytes(16);
             uint entryFlags = reader.ReadUInt32();
             if (!names.Add(name) || name.StartsWith('/') || name.Split('/').Contains(".."))
                 throw new PackException("Duplicate or unsafe pack entry path: " + name);
-            if (entryFlags != 0 || fileBase + offset + size > stream.Length)
+            if (entryFlags != 0 || offset < 0 || size < 0 || offset > stream.Length - fileBase || size > stream.Length - fileBase - offset)
                 throw new PackException("Encrypted, removed or truncated pack entry: " + name);
             entries.Add(new PackEntry(name, fileBase + offset, size, md5));
         }

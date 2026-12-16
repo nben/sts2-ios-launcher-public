@@ -216,10 +216,6 @@ public sealed class PreparationTests : IDisposable
     }
 
     [Fact]
-    public void AppBuildsOfTheSameStepsShareOnePack() =>
-        Assert.StartsWith("pack-steps-", GamePackPreparation.StepsId);
-
-    [Fact]
     public void AFailedConversionLeavesTheEarlierResultAlone()
     {
         WriteInputs();

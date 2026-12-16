@@ -11,6 +11,8 @@ public static unsafe class DeviceStorage
     private const string FreeBytesOverride = "STS2_FREE_BYTES";
     private static readonly delegate* unmanaged<long> FreeFunction = (delegate* unmanaged<long>)NativeExports.Find("sts2_files_free_bytes");
     private static readonly delegate* unmanaged<byte*, int> ExcludeFunction = (delegate* unmanaged<byte*, int>)NativeExports.Find("sts2_files_exclude_from_backup");
+    private static readonly delegate* unmanaged<byte*> CachesDirFunction = (delegate* unmanaged<byte*>)NativeExports.Find("sts2_files_caches_dir");
+    private static readonly delegate* unmanaged<byte*> BundleIdFunction = (delegate* unmanaged<byte*>)NativeExports.Find("sts2_files_bundle_id");
 
     /// <summary>The space a download may count on. <c>STS2_FREE_BYTES</c> stands in for it, to test a full iPhone.</summary>
     public static long FreeBytes(string folder)
@@ -28,4 +30,10 @@ public static unsafe class DeviceStorage
         try { return ExcludeFunction((byte*)path) != 0; }
         finally { Marshal.FreeCoTaskMem(path); }
     }
+
+    /// <summary>The app's <c>Library/Caches</c> directory on iOS, or null off iOS.</summary>
+    public static string? CachesDirectory() => CachesDirFunction != null ? Marshal.PtrToStringUTF8((nint)CachesDirFunction()) : null;
+
+    /// <summary>The app's bundle identifier on iOS, or null off iOS.</summary>
+    public static string? BundleId() => BundleIdFunction != null ? Marshal.PtrToStringUTF8((nint)BundleIdFunction()) : null;
 }

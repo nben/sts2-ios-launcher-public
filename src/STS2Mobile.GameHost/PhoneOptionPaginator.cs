@@ -26,6 +26,7 @@ public sealed partial class PhoneOptionPaginator : NPaginator, IResettableSettin
         var template = scene.Instantiate<Control>();
         paginator.CustomMinimumSize = new Vector2(324, 64);
         paginator.SizeFlagsHorizontal = template.SizeFlagsHorizontal;
+        paginator.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         paginator.FocusMode = template.FocusMode;
         paginator.MouseFilter = template.MouseFilter;
         // The game finds its parts as %Label and %VfxLabel, which resolve through the scene owner.
@@ -64,6 +65,8 @@ public sealed partial class PhoneOptionPaginator : NPaginator, IResettableSettin
         // The choice may have been adjusted (a preset can change other rows); show what is in force.
         SetFromSettings();
     }
+
+    internal void SelectForProof(int index) => OnIndexChanged(index);
 
     private static void Collect(Node node, Node owner, List<Node> owned)
     {

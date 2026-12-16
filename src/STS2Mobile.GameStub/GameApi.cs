@@ -59,6 +59,45 @@ namespace MegaCrit.Sts2.Core.Localization
     public class LocString
     {
         public LocString(string locTable, string locEntryKey) => throw null;
+        public string LocEntryKey => throw null;
+    }
+}
+
+namespace MegaCrit.Sts2.Core.Logging
+{
+    public enum LogLevel { VeryDebug, Load, Debug, Info, Warn, Error }
+
+    public static class Log
+    {
+        public static event Action<LogLevel, string, int> LogCallback { add => throw null; remove => throw null; }
+    }
+}
+
+namespace MegaCrit.Sts2.Core.Modding
+{
+    public enum ModLoadState { None, Loaded, Failed, Disabled, DisabledDuplicate, AddedAtRuntime }
+
+    public enum ModManagerState { None, Initialized, Skipped }
+
+    public class ModManifest
+    {
+        public string id;
+        public string name;
+    }
+
+    public class Mod
+    {
+        public string path;
+        public ModLoadState state;
+        public ModManifest manifest;
+        public List<MegaCrit.Sts2.Core.Localization.LocString> errors;
+    }
+
+    public static class ModManager
+    {
+        public static ModManagerState State => throw null;
+        public static IReadOnlyList<Mod> Mods => throw null;
+        public static event Action<Mod> OnModDetected { add => throw null; remove => throw null; }
     }
 }
 

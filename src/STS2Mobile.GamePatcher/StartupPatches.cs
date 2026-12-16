@@ -47,12 +47,17 @@ internal static class StartupPatches
         new("Links stay inside the app", true, patch =>
         {
             var methods = new[] { "MegaCrit.Sts2.Core.Platform.Steam.SteamPlatformUtilStrategy", "MegaCrit.Sts2.Core.Platform.Null.NullPlatformUtilStrategy" }
-                .Select(type => patch.Method(type, "OpenUrl")).ToArray();
+                .Select(type => patch.Method(type, "MegaCrit.Sts2.Core.Platform.IPlatformUtilStrategy.OpenUrl", "OpenUrl")).ToArray();
             foreach (var method in methods)
-                patch.Replace(method, "Disable external browser escape until guarded presentation is available.", il =>
+                patch.Replace(method, "Refuse external links, which would open a browser outside the app's network policy.", il =>
                 {
                     il.Emit(OpCodes.Ldarg_1);
-                    CallAdapter(il, patch.Adapter("RuntimeServices", "RejectExternalLink"));
+                    // A WebLink argument reaches the adapter as its ToString, the absolute URI; a bool return says the link did not open.
+                    if (method.Parameters[0].ParameterType.MetadataType != MetadataType.String)
+                        il.Emit(OpCodes.Callvirt, new MethodReference("ToString", patch.Module.TypeSystem.String, patch.Module.TypeSystem.Object) { HasThis = true });
+                    il.Emit(OpCodes.Call, patch.Adapter("RuntimeServices", "RejectExternalLink"));
+                    if (method.ReturnType.MetadataType == MetadataType.Boolean) il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(OpCodes.Ret);
                 });
         }),
         new("No desktop system report", true, patch =>

@@ -3,29 +3,28 @@ using System.Text;
 
 namespace STS2Mobile.Platform;
 
+/// <summary>What preparing a mod's pack left out, and the kept files that hold a script, which make the pack code.</summary>
+public sealed record PreparedPackFiles(IReadOnlyList<string> Omitted, IReadOnlyList<string> Scripts);
+
 /// <summary>
-/// Makes a resource-only pack from an inspected export. Cleanup is allowed only for an exact known
-/// input hash; unknown packs must already pass the normal resource checks. Source packs are kept.
+/// Makes the pack a mod mounts from the pack it was imported with, which is kept. What Godot's C# export writes into every
+/// pack and the game never reads from a mod's is left out; every other file is kept as it is, and the result must pass
+/// <see cref="ModImport.CheckPack"/>.
 /// </summary>
 public static class ModPackPreparation
 {
-    public const string PolicyVersion = "mod-pack-1";
-    // QuickRestart's released pack (exactly this hash) also carries its C# sources and other files it never loads, which the resource
-    // checks refuse; for that one pack the four resources it uses are kept and the rest left out, so it imports as released.
-    private const string QuickRestartPack = "3b7721262cacb78ae9fb9bd52c1772c2af2c9929811075fcc473d8d836dfcec3";
-    private static readonly HashSet<string> QuickRestartResources = new(StringComparer.Ordinal)
-    {
-        ".godot/imported/mod_image.png-262ca25173881db5a1d83649999dd78f.ctex",
-        "QuickRestart/localization/eng/gameplay_ui.json",
-        "QuickRestart/localization/zhs/gameplay_ui.json",
-        "QuickRestart/mod_image.png.import",
-    };
+    public const string PolicyVersion = "mod-pack-2";
+    private const long FileBase = 128;
+
+    // The game reads its own project settings at start. The engine reads both caches again each time a pack is mounted,
+    // where a mod's could rename the game's script classes or point the game's resource ids at its own files.
+    private static readonly string[] ExportFiles = ["project.binary", ".godot/global_script_class_cache.cfg", ".godot/uid_cache.bin"];
 
     /// <summary>
-    /// Returns omitted paths. An empty result means no cleanup was applied. A failed check leaves
-    /// an existing destination unchanged; input and output must be different files.
+    /// When nothing is left out the pack is copied unchanged. A failed check leaves an existing destination unchanged; input
+    /// and output must be different files.
     /// </summary>
-    public static IReadOnlyList<string> Prepare(string inputPath, string outputPath)
+    public static PreparedPackFiles Prepare(string inputPath, string outputPath)
     {
         if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Pack preparation needs a separate output file.", nameof(outputPath));
@@ -34,28 +33,29 @@ public static class ModPackPreparation
         {
             using var input = File.OpenRead(inputPath);
             string hash = Convert.ToHexStringLower(SHA256.HashData(input));
-            input.Position = 0;
-            IReadOnlyList<string> omitted;
+            var pack = ModImport.ReadPack(input);
+            var leftovers = new List<ModImport.PackEntry>();
+            IReadOnlyList<string> scripts;
+            var kept = new List<ModImport.PackEntry>();
+            foreach (var entry in pack.Entries) (IsExportLeftover(entry) ? leftovers : kept).Add(entry);
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
-                if (hash == QuickRestartPack)
-                    omitted = CleanQuickRestart(input, output);
-                else
+                if (leftovers.Count == 0)
                 {
-                    ModImport.CheckPack(input);
                     input.Position = 0;
                     input.CopyTo(output);
-                    omitted = [];
                 }
+                else
+                    Write(input, output, pack, kept);
                 output.Flush();
-                ModImport.CheckPack(output);
+                scripts = ModImport.CheckPack(output);
             }
             // The same open input is checked again so a concurrent source change cannot be accepted.
             input.Position = 0;
             if (Convert.ToHexStringLower(SHA256.HashData(input)) != hash)
                 throw new InvalidDataException("The mod pack changed while it was being prepared. Try importing it again.");
             File.Move(temporary, outputPath, overwrite: true);
-            return omitted;
+            return new([.. leftovers.Select(entry => entry.Path)], scripts);
         }
         catch (EndOfStreamException error)
         {
@@ -67,85 +67,56 @@ public static class ModPackPreparation
         }
     }
 
-    private sealed record Entry(string Path, long Offset, long Size, byte[] Md5);
+    // In place of each C# source file the export writes a line break, or the source when asked to. A release engine never
+    // opens it: a C# script is found by its path in the loaded assemblies.
+    private static bool IsExportLeftover(ModImport.PackEntry entry) =>
+        ExportFiles.Contains(entry.Path, StringComparer.OrdinalIgnoreCase) || entry.Path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
 
-    // This reader is only reached after checking the whole inspected pack's SHA-256. It is not a
-    // more permissive parser for arbitrary exports. The resulting pack still passes CheckPack.
-    private static IReadOnlyList<string> CleanQuickRestart(Stream input, Stream output)
+    private static void Write(Stream input, Stream output, ModImport.PackDirectory pack, IReadOnlyList<ModImport.PackEntry> kept)
     {
-        using var reader = new BinaryReader(input, Encoding.UTF8, leaveOpen: true);
-        if (reader.ReadUInt32() != 0x43504447 || reader.ReadUInt32() != 3)
-            throw new InvalidDataException("The inspected pack has an unexpected header.");
-        uint major = reader.ReadUInt32(), minor = reader.ReadUInt32(), patch = reader.ReadUInt32();
-        if (reader.ReadUInt32() != 2) throw new InvalidDataException("The inspected pack has unexpected flags.");
-        long fileBase = reader.ReadInt64(), directory = reader.ReadInt64();
-        input.Position = directory;
-        uint count = reader.ReadUInt32();
-        var kept = new List<Entry>();
-        var omitted = new List<string>();
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        for (uint i = 0; i < count; i++)
-        {
-            int length = reader.ReadInt32();
-            if (length is <= 0 or > 4096) throw new InvalidDataException("The inspected pack has an invalid path.");
-            string path = Encoding.UTF8.GetString(reader.ReadBytes(length)).TrimEnd('\0');
-            long offset = reader.ReadInt64(), size = reader.ReadInt64();
-            byte[] md5 = reader.ReadBytes(16);
-            uint flags = reader.ReadUInt32();
-            if (flags != 0 || !names.Add(path) || offset < 0 || size < 0 || fileBase < 0
-                || fileBase > input.Length || offset > input.Length - fileBase || size > input.Length - fileBase - offset)
-                throw new InvalidDataException("The inspected pack has an invalid entry.");
-            if (QuickRestartResources.Contains(path)) kept.Add(new Entry(path, fileBase + offset, size, md5));
-            else omitted.Add(path);
-        }
-        if (kept.Count != QuickRestartResources.Count)
-            throw new InvalidDataException("The inspected pack is missing a resource required by its cleanup recipe.");
-
         using var writer = new BinaryWriter(output, Encoding.UTF8, leaveOpen: true);
-        writer.Write(new byte[128]);
-        var written = new List<Entry>();
+        writer.Write(new byte[FileBase]);
+        var offsets = new List<long>();
         var buffer = new byte[64 * 1024];
+        long totalCopied = 0;
         foreach (var entry in kept)
         {
+            if (entry.Size > ModImport.MaxUncompressedBytes - totalCopied)
+                throw new InvalidDataException("The .pck is larger than 1 GB.");
+            if (entry.Size > input.Length - totalCopied)
+                throw new InvalidDataException("The .pck has overlapping entry data.");
+            totalCopied += entry.Size;
             Pad(output);
-            long offset = output.Position - 128;
+            offsets.Add(output.Position - FileBase);
             input.Position = entry.Offset;
-            using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
-            long remaining = entry.Size;
-            while (remaining > 0)
+            for (long remaining = entry.Size; remaining > 0;)
             {
                 int part = (int)Math.Min(buffer.Length, remaining);
                 input.ReadExactly(buffer, 0, part);
                 output.Write(buffer, 0, part);
-                md5.AppendData(buffer, 0, part);
                 remaining -= part;
             }
-            byte[] checksum = md5.GetHashAndReset();
-            if (!checksum.AsSpan().SequenceEqual(entry.Md5))
-                throw new InvalidDataException("The inspected pack has a resource checksum mismatch: " + entry.Path);
-            written.Add(new Entry(entry.Path, offset, entry.Size, checksum));
         }
         Pad(output);
-        directory = output.Position;
-        writer.Write(written.Count);
-        foreach (var entry in written)
+        long directory = output.Position;
+        writer.Write(kept.Count);
+        for (int i = 0; i < kept.Count; i++)
         {
-            byte[] name = Encoding.UTF8.GetBytes(entry.Path);
+            byte[] name = Encoding.UTF8.GetBytes(kept[i].Stored);
             int padded = (name.Length + 3) & ~3;
             writer.Write(padded);
             writer.Write(name);
             writer.Write(new byte[padded - name.Length]);
-            writer.Write(entry.Offset);
-            writer.Write(entry.Size);
-            writer.Write(entry.Md5);
+            writer.Write(offsets[i]);
+            writer.Write(kept[i].Size);
+            writer.Write(kept[i].Md5);
             writer.Write(0u);
         }
         output.Position = 0;
-        foreach (uint value in new[] { 0x43504447u, 3u, major, minor, patch, 2u }) writer.Write(value);
-        writer.Write(128L);
+        foreach (uint value in new[] { 0x43504447u, 3u, pack.Major, pack.Minor, pack.Patch, 2u }) writer.Write(value);
+        writer.Write(FileBase);
         writer.Write(directory);
         writer.Flush();
-        return omitted;
     }
 
     private static void Pad(Stream output)

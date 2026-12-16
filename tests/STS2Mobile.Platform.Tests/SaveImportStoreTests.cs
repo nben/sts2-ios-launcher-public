@@ -109,7 +109,7 @@ public sealed class SaveImportStoreTests : IDisposable
     }
 
     [Fact]
-    public void StagedDownloadIsVerifiedLikeACableImport()
+    public void FindPendingDescribesAStagedDownload()
     {
         string directory = StageDownload();
         var pending = _imports.FindPending(Account)!;
@@ -170,6 +170,10 @@ public sealed class SaveImportStoreTests : IDisposable
         Assert.False(_imports.WasOffered(Account, fingerprint));
         _imports.RememberOffer(Account, fingerprint);
         Assert.True(_imports.WasOffered(Account, fingerprint));
+        string updated = SaveImportStore.Fingerprint([("a", "dd")]);
+        _imports.RememberOffer(Account, updated);
+        Assert.True(_imports.WasOffered(Account, updated));
+        Assert.False(File.Exists(Path.Combine(_sandbox, $"save-import/cloud-offered-{Account}.txt.partial")));
         Assert.False(_imports.WasOffered(Account, SaveImportStore.Fingerprint([("a", "cc")])));
         Assert.False(_imports.WasOffered(OtherAccount, fingerprint));
     }
@@ -207,11 +211,22 @@ public sealed class SaveImportStoreTests : IDisposable
         Assert.False(_imports.ModdedMatchesSynced(Account));
         string backup = _imports.CopySyncedToModded(Account, new DateTime(2026, 11, 3, 1, 2, 3, DateTimeKind.Utc))!;
         Assert.EndsWith("20261103T010203Z-modded", backup);
-        Assert.Equal("modded progress", File.ReadAllText(Path.Combine(backup, "profile1/saves/progress.save")));
+        Assert.Equal("modded progress", File.ReadAllText(Path.Combine(backup, $"steam/{Account}/modded/profile1/saves/progress.save")));
+        Assert.Equal("run", File.ReadAllText(Path.Combine(backup, $"steam/{Account}/modded/quickmatch_run.json")));
+        Assert.False(Directory.Exists(backup + ".partial"));
         Assert.Equal("phone progress", Read($"steam/{Account}/modded/profile1/saves/progress.save"));
         Assert.Equal("phone run", Read($"steam/{Account}/modded/profile1/saves/current_run.save"));
         Assert.Equal("run", Read($"steam/{Account}/modded/quickmatch_run.json"));
         Assert.True(_imports.ModdedMatchesSynced(Account));
+    }
+
+    [Fact]
+    public void CopySyncedToModdedSkipsBackupWhenModdedFolderIsEmpty()
+    {
+        Directory.CreateDirectory(Path.Combine(_sandbox, $"steam/{Account}/modded"));
+        string? backup = _imports.CopySyncedToModded(Account, new DateTime(2026, 11, 3, 2, 0, 0, DateTimeKind.Utc));
+        Assert.Null(backup);
+        Assert.Equal("phone progress", Read($"steam/{Account}/modded/profile1/saves/progress.save"));
     }
 
     [Fact]
@@ -269,6 +284,7 @@ public sealed class SaveImportStoreTests : IDisposable
             new DateTime(2026, 11, 2, 9, 0, 0, DateTimeKind.Utc));
 
         Assert.EndsWith(Path.Combine("save-backups", "20261102T090000Z-steam-cloud"), backup);
+        Assert.False(File.Exists(Path.Combine(backup, "manifest.json.partial")));
         Assert.Equal("cloud progress", File.ReadAllText(Path.Combine(backup, "files/profile1/saves/progress.save")));
         string manifest = File.ReadAllText(Path.Combine(backup, "manifest.json"));
         Assert.Contains(Sha1("cloud progress"), manifest);
@@ -283,6 +299,146 @@ public sealed class SaveImportStoreTests : IDisposable
         var at = new DateTime(2026, 11, 2, 9, 0, 0, DateTimeKind.Utc);
         Assert.Throws<InvalidDataException>(() => _imports.BackUpCloud(Account, [], at));
         Assert.Throws<InvalidDataException>(() => _imports.BackUpCloud(Account, [Save("profile.save", "a"), Save("profile.save", "b")], at));
+    }
+
+    [Fact]
+    public void SummarizesStandardAndModdedSavesSeparatelyExcludingModSidecars()
+    {
+        Put($"steam/{Account}/modded/profile1/saves/progress.save", "newer modded progress");
+        Put($"steam/{Account}/modded/quickmatch_voice.json", "sidecar");
+        File.SetLastWriteTimeUtc(Path.Combine(_sandbox, $"steam/{Account}/profile1/saves/progress.save"), new DateTime(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(Path.Combine(_sandbox, $"steam/{Account}/profile1/saves/current_run.save"), new DateTime(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(Path.Combine(_sandbox, $"steam/{Account}/modded/profile1/saves/progress.save"), new DateTime(2026, 11, 5, 12, 0, 0, DateTimeKind.Utc));
+
+        var modded = _imports.ListSaves(Account, SaveSetKind.Modded);
+        Assert.Equal(["profile1/saves/progress.save"], modded.Select(file => file.Name));
+        Assert.Equal(Bytes("newer modded progress"), _imports.ReadSave(Account, "profile1/saves/progress.save", SaveSetKind.Modded));
+        Assert.Throws<ArgumentException>(() => _imports.ReadSave(Account, "quickmatch_voice.json", SaveSetKind.Modded));
+
+        var summary = _imports.SummarizeLocal(Account);
+        Assert.Equal(2, summary.Standard.Files);
+        Assert.Equal(1, summary.Modded.Files);
+        Assert.False(summary.ModdedMatchesStandard);
+        Assert.True(summary.ModdedIsNewer);
+    }
+
+    [Fact]
+    public void SameSecondBackupsDoNotCollide()
+    {
+        var at = new DateTime(2026, 11, 2, 9, 0, 0, DateTimeKind.Utc);
+        string first = _imports.BackUpCloud(Account, [Save("profile.save", "a")], at);
+        string second = _imports.BackUpCloud(Account, [Save("profile.save", "b")], at);
+        Assert.NotEqual(first, second);
+        Assert.True(Directory.Exists(first));
+        Assert.True(Directory.Exists(second));
+    }
+
+    [Fact]
+    public void ApplyFailureBeforeSwapKeepsPendingValidAndLiveSavesUntouched()
+    {
+        StageCloudSaves();
+        var pending = _imports.FindPending(Account)!;
+
+        Assert.Throws<IOException>(() => _imports.Apply(
+            pending,
+            new DateTime(2026, 10, 10, 4, 5, 6, DateTimeKind.Utc),
+            beforeSwap: () => throw new IOException("simulated swap failure")));
+
+        Assert.Equal("phone progress", Read($"steam/{Account}/profile1/saves/progress.save"));
+        Assert.Equal("phone settings", Read($"steam/{Account}/settings.save"));
+        Assert.False(Directory.Exists(Path.Combine(_sandbox, "save-backups/20261010T040506Z")));
+        Assert.False(Directory.Exists(Path.Combine(_sandbox, "save-backups/20261010T040506Z.partial")));
+
+        var stillPending = _imports.FindPending(Account);
+        Assert.NotNull(stillPending);
+        Assert.Equal(pending.Files, stillPending.Files);
+
+        string backup = _imports.Apply(stillPending, new DateTime(2026, 10, 10, 4, 5, 7, DateTimeKind.Utc));
+        Assert.Equal("cloud progress", Read($"steam/{Account}/profile2/saves/progress.save"));
+        Assert.Equal("phone run", File.ReadAllText(Path.Combine(backup, "profile1/saves/current_run.save")));
+        Assert.Null(_imports.FindPending(Account));
+    }
+
+    [Fact]
+    public void ApplyFailureAfterSwapDoesNotBreakFindPending()
+    {
+        StageCloudSaves();
+        var pending = _imports.FindPending(Account)!;
+
+        Assert.Throws<IOException>(() => _imports.Apply(
+            pending,
+            new DateTime(2026, 10, 10, 4, 5, 6, DateTimeKind.Utc),
+            beforeSwap: null,
+            afterSwap: () => throw new IOException("simulated crash after swap")));
+
+        Assert.Equal("cloud progress", Read($"steam/{Account}/profile2/saves/progress.save"));
+        Assert.Equal("phone settings", Read($"steam/{Account}/settings.save"));
+
+        var retryable = _imports.FindPending(Account);
+        Assert.NotNull(retryable);
+        Assert.Equal(pending.Files, retryable.Files);
+    }
+
+    [Fact]
+    public void ApplyRecoversInterruptedRestoreBeforeBackingUpAndPreservingSettings()
+    {
+        string savesDir = Path.Combine(_sandbox, "steam", Account);
+        Directory.Move(savesDir, savesDir + ".restore-previous");
+        StageCloudSaves();
+
+        string backup = _imports.Apply(_imports.FindPending(Account)!, new DateTime(2026, 10, 10, 4, 5, 6, DateTimeKind.Utc));
+
+        Assert.Equal("cloud progress", Read($"steam/{Account}/profile2/saves/progress.save"));
+        Assert.Equal("phone settings", Read($"steam/{Account}/settings.save"));
+        Assert.Equal("phone run", File.ReadAllText(Path.Combine(backup, "profile1/saves/current_run.save")));
+        Assert.False(Directory.Exists(savesDir + ".restore-previous"));
+    }
+
+    [Fact]
+    public void SaveImportDirectoryWalksSkipSymlinksAndRejectManifestLinks()
+    {
+        string outside = Directory.CreateTempSubdirectory("sts2-import-symlink-").FullName;
+        try
+        {
+            string secretFile = Path.Combine(outside, "secret.save");
+            File.WriteAllText(secretFile, "outside secret");
+            Directory.CreateDirectory(Path.Combine(outside, "dir"));
+            File.WriteAllText(Path.Combine(outside, "dir", "nested.save"), "outside nested");
+
+            string accountDir = Path.Combine(_sandbox, "steam", Account);
+            Put($"steam/{Account}/modded/profile1/saves/progress.save", "modded progress");
+            File.CreateSymbolicLink(Path.Combine(accountDir, "profile1", "saves", "linked.save"), secretFile);
+            Directory.CreateSymbolicLink(Path.Combine(accountDir, "profile9"), Path.Combine(outside, "dir"));
+            Directory.CreateSymbolicLink(Path.Combine(accountDir, "loop"), accountDir);
+            File.CreateSymbolicLink(Path.Combine(accountDir, "modded", "linked-mod.save"), secretFile);
+
+            var listed = _imports.ListSaves(Account);
+            Assert.Equal(["profile1/saves/current_run.save", "profile1/saves/progress.save"], listed.Select(s => s.Name));
+            Assert.Throws<FileNotFoundException>(() => _imports.ReadSave(Account, "profile1/saves/linked.save"));
+
+            string moddedBackup = _imports.CopySyncedToModded(Account, new DateTime(2026, 11, 3, 1, 2, 3, DateTimeKind.Utc))!;
+            Assert.False(File.Exists(Path.Combine(moddedBackup, $"steam/{Account}/modded/linked-mod.save")));
+
+            string staged = StageCloudSaves();
+            File.CreateSymbolicLink(Path.Combine(staged, "files", "unlisted-link.save"), secretFile);
+            Directory.CreateSymbolicLink(Path.Combine(_sandbox, "save-import", "20261201T000000Z"), staged);
+
+            var pending = _imports.FindPending(Account);
+            Assert.NotNull(pending);
+            Assert.Equal(staged, pending.Directory);
+            _imports.Apply(pending, new DateTime(2026, 11, 3, 1, 3, 0, DateTimeKind.Utc));
+            Assert.False(File.Exists(Path.Combine(accountDir, "unlisted-link.save")));
+
+            string badStaged = Stage("20261104T000000Z", Account, ("profile.save", "outside secret", "outside secret"));
+            string listedFile = Path.Combine(badStaged, "files", "profile.save");
+            File.Delete(listedFile);
+            File.CreateSymbolicLink(listedFile, secretFile);
+            Assert.Throws<InvalidDataException>(() => _imports.FindPending(Account));
+        }
+        finally
+        {
+            Directory.Delete(outside, recursive: true);
+        }
     }
 
     private string StageCloudSaves() => Stage("20261010T000000Z", Account,
@@ -303,7 +459,7 @@ public sealed class SaveImportStoreTests : IDisposable
          new StagedSave("profile1/saves/history/3.run", Bytes("run three"), Sha1("run three"), 1790845000)],
         "test", new DateTime(2026, 10, 17, 1, 2, 3, DateTimeKind.Utc));
 
-    // Writes a staged import as the Mac's cable import does: the files, and a manifest listing what they should be.
+    // Writes a staged import by hand: the files, and a manifest listing what they should be.
     private string Stage(string stamp, string account, params (string Name, string Text, string Listed)[] files)
     {
         foreach (var file in files) Put($"save-import/{stamp}/files/{file.Name}", file.Text);

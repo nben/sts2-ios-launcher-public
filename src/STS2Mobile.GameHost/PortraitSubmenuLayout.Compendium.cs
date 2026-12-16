@@ -1,0 +1,142 @@
+using System;
+using System.Collections.Generic;
+using Godot;
+
+namespace STS2Mobile.GameHost;
+
+internal static partial class PortraitSubmenuLayout
+{
+    public const string CompendiumTypeName = Ns + "MainMenu.NCompendiumSubmenu";
+
+    /// <summary>
+    /// The compendium at 796, drawn at 1.36 on a 1080-wide portrait canvas, so each illustrated card keeps
+    /// its own proportions while its wrapped description reads above 11 points and its title around 13 points.
+    /// </summary>
+    public const float CompendiumDesignWidth = 796f;
+
+    private const float CompendiumCardWidth = 368f;
+    private const float CompendiumCardHeight = 490f;
+    private const float CompendiumBottomWidth = 280f;
+    private const float CompendiumBottomHeight = 200f;
+    private const float CompendiumColumnGap = 20f;
+    private const float CompendiumRowGap = 20f;
+    private const float CompendiumBottomGap = 24f;
+    private const float CompendiumBackClearance = 20f;
+    private const int CompendiumDescriptionMaxFontSize = 25;
+
+    private static readonly string[] CompendiumTopButtons =
+    [
+        "CardLibraryButton",
+        "RelicCollectionButton",
+        "PotionLabButton",
+        "BestiaryButton",
+    ];
+
+    private static readonly string[] CompendiumBottomButtons =
+    [
+        "LeaderboardsButton",
+        "AchievementsButton",
+        "StatisticsButton",
+        "RunHistoryButton",
+    ];
+
+    /// <summary>
+    /// Stacks the visible illustrated compendium categories in rows of two (two over one when three are
+    /// visible) and places Character Stats (with Run History if visible) on its own centred row above Back.
+    /// Buttons move out of their horizontal box containers with <see cref="MoveKept"/> so landscape restores
+    /// the original desktop layout.
+    /// </summary>
+    private static void LayoutCompendium(Control screen, float w, float h, Action<Control> capture)
+    {
+        Control? margin = screen.GetNodeOrNull<Control>("MarginContainer");
+        Control? topRow = margin?.GetNodeOrNull<Control>("VBoxContainer/TopRow");
+        Control? bottomRow = margin?.GetNodeOrNull<Control>("VBoxContainer/BottomRow");
+
+        if (margin != null)
+        {
+            capture(margin);
+            if (margin.CustomMinimumSize != Vector2.Zero) margin.CustomMinimumSize = Vector2.Zero;
+            Fill(margin, w, h, capture);
+        }
+
+        List<Control> topCards = CollectVisibleButtons(screen, topRow, CompendiumTopButtons);
+        List<Control> bottomButtons = CollectVisibleButtons(screen, bottomRow, CompendiumBottomButtons);
+        if (topCards.Count == 0 && bottomButtons.Count == 0) return;
+
+        int topRows = topCards.Count == 0 ? 0 : (topCards.Count + 1) / 2;
+        bool hasBottom = bottomButtons.Count > 0;
+        float backTop = BackButtonTop(screen, h - CornerButtonsTop);
+        float usableBottom = backTop - CompendiumBackClearance;
+
+        float rowGap = CompendiumRowGap;
+        float bottomGap = CompendiumBottomGap;
+        float cardsHeight = topRows * CompendiumCardHeight;
+        float bottomHeight = hasBottom ? CompendiumBottomHeight : 0f;
+        float totalGaps = Math.Max(0, topRows - 1) * rowGap + (topRows > 0 && hasBottom ? bottomGap : 0f);
+        float overflow = cardsHeight + bottomHeight + totalGaps - (usableBottom - 16f);
+        if (overflow > 0f && totalGaps > 0f)
+        {
+            float scale = Math.Clamp((totalGaps - overflow) / totalGaps, 0.35f, 1f);
+            rowGap *= scale;
+            bottomGap *= scale;
+        }
+        float totalHeight = cardsHeight + bottomHeight + Math.Max(0, topRows - 1) * rowGap + (topRows > 0 && hasBottom ? bottomGap : 0f);
+        float y = Math.Max(12f, (usableBottom - totalHeight) / 2f);
+
+        int insertIndex = margin != null ? margin.GetIndex() + 1 : 0;
+        for (int row = 0; row < topRows; row++)
+        {
+            int start = row * 2;
+            int count = Math.Min(2, topCards.Count - start);
+            float rowWidth = count * CompendiumCardWidth + Math.Max(0, count - 1) * CompendiumColumnGap;
+            float startX = (w - rowWidth) / 2f;
+            for (int col = 0; col < count; col++)
+            {
+                Control card = topCards[start + col];
+                capture(card);
+                MoveKept(card, screen, insertIndex++);
+                Place(card, startX + col * (CompendiumCardWidth + CompendiumColumnGap), y, CompendiumCardWidth, CompendiumCardHeight, capture);
+                LayoutCompendiumDescription(card, capture);
+            }
+            y += CompendiumCardHeight + rowGap;
+        }
+
+        if (hasBottom)
+        {
+            if (topRows > 0) y = y - rowGap + bottomGap;
+            float rowWidth = bottomButtons.Count * CompendiumBottomWidth + Math.Max(0, bottomButtons.Count - 1) * CompendiumBottomGap;
+            float startX = (w - rowWidth) / 2f;
+            for (int i = 0; i < bottomButtons.Count; i++)
+            {
+                Control button = bottomButtons[i];
+                capture(button);
+                MoveKept(button, screen, insertIndex++);
+                Place(button, startX + i * (CompendiumBottomWidth + CompendiumBottomGap), y, CompendiumBottomWidth, CompendiumBottomHeight, capture);
+            }
+        }
+    }
+
+    private static List<Control> CollectVisibleButtons(Control screen, Control? container, string[] names)
+    {
+        var visible = new List<Control>(names.Length);
+        foreach (string name in names)
+        {
+            Control? button = container?.GetNodeOrNull<Control>(name) ?? screen.GetNodeOrNull<Control>(name);
+            if (button != null && button.Visible) visible.Add(button);
+        }
+        return visible;
+    }
+
+    private static void LayoutCompendiumDescription(Control card, Action<Control> capture)
+    {
+        if (card.GetNodeOrNull<Control>("Description") is not { } desc) return;
+        bool fontChanged = desc.Get("MaxFontSize").AsInt32() != CompendiumDescriptionMaxFontSize;
+        SetKept(desc, "MaxFontSize", CompendiumDescriptionMaxFontSize);
+        Place(desc, 28f, 290f, CompendiumCardWidth - 68f, CompendiumCardHeight - 324f, capture);
+        if (fontChanged)
+        {
+            desc.Set("_needsResize", true);
+            desc.Call("AdjustFontSize");
+        }
+    }
+}

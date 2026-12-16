@@ -12,7 +12,7 @@ if (args is not ["stage", _, _, _])
 }
 string input = Path.GetFullPath(args[1]), output = Path.GetFullPath(args[2]);
 string hash = CecilHelpers.Sha256(input);
-if (hash != DependencyPins.GameAssemblySha256) throw new InvalidOperationException("Unsupported game assembly SHA-256: " + hash);
+var profile = GameProfile.ForAssembly(hash) ?? throw new InvalidOperationException("Unsupported game assembly SHA-256: " + hash);
 var installedBoundary = new DirectoryInfo(Path.GetDirectoryName(input)!);
 while (installedBoundary.Parent != null && !installedBoundary.Name.EndsWith(".app")) installedBoundary = installedBoundary.Parent;
 if (Directory.Exists(output) || output.StartsWith(installedBoundary.FullName + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -23,7 +23,7 @@ var mods = BuiltInModInput.AtCatalogPaths(File.ReadAllText(args[3]));
 var built = GameAssemblyBuilder.Build(Path.GetDirectoryName(input)!, mods, output, modsOn: mods.Count > 0);
 File.WriteAllText(Path.Combine(output, "profile.json"), JsonSerializer.Serialize(new
 {
-    profile = "v0.111.0-full-game-integration-v2",
+    profile = $"v{profile.Version}-full-game-integration-v2",
     inputSha256 = hash,
     outputSha256 = CecilHelpers.Sha256(Path.Combine(output, GameProfile.GameAssembly)),
     built.RetainedTypes,

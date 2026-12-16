@@ -6,19 +6,28 @@ using STS2Mobile.GamePatcher;
 
 namespace STS2Mobile.GamePack.Tests;
 
-/// <summary>A fact about the real game. Skipped where this Mac has no Steam install of the supported version or no <c>scripts/prepare-game-files.sh</c> output.</summary>
+/// <summary>A fact about the real game. Skipped where this Mac has no <c>scripts/prepare-game-files.sh</c> output of a tested version.</summary>
 public sealed class InstalledGameFactAttribute : FactAttribute
 {
     public InstalledGameFactAttribute()
     {
-        if (InstalledGame.Pack == null) Skip = "No prepared game files of the supported version on this Mac.";
+        if (InstalledGame.Pack == null) Skip = "No prepared game files of a tested version on this Mac.";
     }
 }
 
 internal static class InstalledGame
 {
     public static readonly string Root = FindRoot();
-    public static readonly string? Pack = Find();
+
+    /// <summary>The game's pack that <c>scripts/prepare-game-files.sh</c> last prepared, so the Python tools' outputs are of the same version.</summary>
+    private static readonly string PreparedPack = Path.Combine(Root, "analysis/game-files", GameFolder.Original, GamePackPreparation.GamePack);
+
+    /// <summary>The tested version of <see cref="Pack"/>.</summary>
+    public static readonly GameProfile? Profile = File.Exists(PreparedPack) && File.Exists(ReferenceTextures)
+        ? GameProfile.Known.FirstOrDefault(profile => profile.PackSha256 == Sha(PreparedPack))
+        : null;
+
+    public static string? Pack => Profile == null ? null : PreparedPack;
 
     /// <summary>The converted textures as the Python tools make them.</summary>
     public static string ReferenceTextures => Path.Combine(Root, "analysis/full-game-reference", TextureConversion.OutputName);
@@ -30,14 +39,6 @@ internal static class InstalledGame
         var folder = new DirectoryInfo(AppContext.BaseDirectory);
         while (folder != null && !File.Exists(Path.Combine(folder.FullName, "STS2Mobile.slnx"))) folder = folder.Parent;
         return folder?.FullName ?? AppContext.BaseDirectory;
-    }
-
-    private static string? Find()
-    {
-        string pack = Environment.GetEnvironmentVariable("STS2_GAME_PACK") ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/Resources", GamePackPreparation.GamePack);
-        return File.Exists(pack) && File.Exists(ReferenceTextures) && Sha(pack) == GameProfile.Current.PackSha256 ? pack : null;
     }
 
     public static string Sha(string path)
@@ -68,7 +69,7 @@ public sealed class ConvertedTextures : IDisposable
     private readonly Lazy<TextureConversionResult> _result;
 
     public ConvertedTextures() => _result = new(() =>
-        new TextureConversion(_folder, GameProfile.Current.PackSha256, GameProfile.Current.TexturesKeptOriginal).Run(InstalledGame.Pack!));
+        new TextureConversion(_folder, InstalledGame.Profile!.PackSha256, InstalledGame.Profile.TexturesKeptOriginal).Run(InstalledGame.Pack!));
 
     public TextureConversionResult Result => _result.Value;
 
@@ -85,14 +86,19 @@ public sealed class ConvertedTextures : IDisposable
 }
 
 /// <summary>
-/// The app's pack on v0.111.0 against what the Python tools make. Update the pin when a step changes on purpose, and only after
-/// a fight on the phone: nothing else tells whether the new pack plays.
+/// The app's pack on each tested version against what the Python tools make. Update a pin when a step changes on purpose, and only
+/// after a fight on the phone: nothing else tells whether the new pack plays.
 /// </summary>
 public sealed class InstalledGameTests(ConvertedTextures textures) : IDisposable, IClassFixture<ConvertedTextures>
 {
-    /// <summary>What <c>build_game_pack</c> wrote: the pack first played on the phone.</summary>
-    private const string PlayedSha256 = "08ebec892d526ad8de089f5b1765df5792d28f513167be19ec7cf40d7a96e69e";
-    private const int PlayedEntries = 12574;
+    /// <summary>By version: what <c>build_game_pack</c> wrote, its entries, and the textures converted.</summary>
+    private static readonly Dictionary<string, (string Sha256, int Entries, int Textures)> Pins = new()
+    {
+        ["0.115.0"] = ("b3e641ceb5cc34c54eafb14b80aec25a4cb3afe671b7c4dc7622313cf4ae553c", 13753, 1565),
+        ["0.111.1"] = ("dd02bcb634e35e819b14fa619e006a375f0f764f88576a3e4a4371e84b97650b", 12575, 1243),
+    };
+
+    private static (string Sha256, int Entries, int Textures) Played => Pins[InstalledGame.Profile!.Version];
 
     private readonly string _work = Directory.CreateTempSubdirectory("installed-pack-").FullName;
 
@@ -102,9 +108,9 @@ public sealed class InstalledGameTests(ConvertedTextures textures) : IDisposable
     public void TheAppsPackIsThePythonToolsPackByteForByte()
     {
         string output = Path.Combine(_work, "FullGame.pck");
-        Assert.Equal(PlayedEntries, GamePackBuilder.Build(InstalledGame.Pack!, textures.Pack, GameProfile.Current.PackSha256, output));
+        Assert.Equal(Played.Entries, GamePackBuilder.Build(InstalledGame.Pack!, textures.Pack, InstalledGame.Profile!.PackSha256, output));
         string sha = InstalledGame.Sha(output);
-        Assert.Equal(PlayedSha256, sha);
+        Assert.Equal(Played.Sha256, sha);
         string reference = InstalledGame.Analysis("full-game-reference/FullGame.pck");
         if (File.Exists(reference)) Assert.Equal(InstalledGame.Sha(reference), sha);
     }
@@ -113,7 +119,7 @@ public sealed class InstalledGameTests(ConvertedTextures textures) : IDisposable
     [InstalledGameFact]
     public void TheConvertedTexturesAreThePythonToolsByteForByte()
     {
-        Assert.Equal(1243, textures.Result.Total);
+        Assert.Equal(Played.Textures, textures.Result.Total);
         Assert.Equal(InstalledGame.Sha(InstalledGame.ReferenceTextures), InstalledGame.Sha(textures.Pack));
     }
 
@@ -123,7 +129,7 @@ public sealed class InstalledGameTests(ConvertedTextures textures) : IDisposable
     {
         using var report = JsonDocument.Parse(File.ReadAllBytes(InstalledGame.Analysis("full-game-textures-astc-v1/texture-report.json")));
         var kept = report.RootElement.GetProperty("keptOriginal").EnumerateArray().Select(texture => texture.GetProperty("source").GetString()!);
-        Assert.Equal(kept, GameProfile.Current.TexturesKeptOriginal);
+        Assert.Equal(kept, InstalledGame.Profile!.TexturesKeptOriginal);
     }
 
     /// <summary>Each step alone against the Python tool's own files, which says which step moved when the pack's hash does.</summary>

@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -33,8 +32,7 @@ ASSETS = ROOT / "analysis/full-game-assets-clean-v1"
 TEXTURES = ROOT / "analysis/full-game-textures-astc-v1"
 SCENES = ROOT / "analysis/full-game-scenes-phone-v1"
 STEAM = ROOT / "analysis/steam-managed"
-BUILTIN_MODS = ROOT / ".tools/builtin-mods"
-RELAY_FILE = ROOT / ".local/QuickMatchRelay.cfg"
+HARMONY = ROOT / "analysis/harmony-managed"
 LIBRARY_BUILDER = "Microsoft.NET.Runtime.LibraryBuilder.Sdk"
 # The source files each prepared stage is made from, including the shared tool modules its scripts
 # import. A stage is prepared again when any of them changes.
@@ -62,8 +60,18 @@ STAGE_SOURCES = {
         "Directory.Build.props",
         ".editorconfig",
     ],
+    "harmony": [
+        "tools/HarmonyEdit",
+        "tools/Shared",
+        "tools/Directory.Build.props",
+        "tools/dependencies.json",
+        "scripts/stage-harmony.sh",
+        "Directory.Build.props",
+        ".editorconfig",
+    ],
     "game-assemblies": [
         "src/STS2Mobile.Platform",
+        "src/STS2Mobile.ModApi",
         "src/STS2Mobile.GameAdapters",
         "src/STS2Mobile.GameStub",
         "mods",
@@ -168,17 +176,25 @@ def discover_game(explicit: str | None, home: Path | None = None) -> Path:
     return matches[0]
 
 
-def check_game(contents: Path, profile: dict) -> None:
-    for relative, key in [
-        ("Resources/Slay the Spire 2.pck", "pack_sha256"),
-        ("Resources/data_sts2_macos_arm64/sts2.dll", "assembly_sha256"),
-    ]:
-        path = contents / relative
-        if not path.is_file() or digest(path) != profile[key]:
-            raise ValueError(
-                f"Unsupported game input: {path.name}. This checkout supports Steam v{profile['version']} only. "
-                "The installation was not changed."
-            )
+def game_profiles(spec: dict) -> list[dict]:
+    """The tested builds: the beta's, then Steam's Stable when it is an older build."""
+    return [spec["game"], *spec["previous_game_profiles"]]
+
+
+def check_game(contents: Path, profiles: list[dict]) -> dict:
+    """The profile whose pack and game assembly the installed game has."""
+    pack = contents / "Resources/Slay the Spire 2.pck"
+    assembly = contents / "Resources/data_sts2_macos_arm64/sts2.dll"
+    if pack.is_file() and assembly.is_file():
+        found = {"pack_sha256": digest(pack), "assembly_sha256": digest(assembly)}
+        for profile in profiles:
+            if all(profile[key] == value for key, value in found.items()):
+                return profile
+    versions = " or ".join(f"v{profile['version']}" for profile in profiles)
+    raise ValueError(
+        f"Unsupported game input: its pack or sts2.dll is not a tested build's. This checkout supports Steam {versions} only. "
+        "The installation was not changed."
+    )
 
 
 def check_xcode(required: str, environment: dict) -> None:
@@ -222,9 +238,9 @@ def source_fingerprint(paths: list[Path]) -> dict[str, str]:
         for file in files:
             if (
                 not file.name.endswith(".uid")
-                and file.name not in {"icon.png", "icon.png.import", "release_info.json"}
+                and file.name not in {"icon.png", "icon.png.import"}
                 and file.is_file()
-                and not {"bin", "obj", ".godot", "__pycache__", "staged", "addons", "warmup"}
+                and not {"bin", "obj", ".godot", "__pycache__", "staged", "addons"}
                 & set(file.relative_to(ROOT).parts)
             ):
                 result[str(file.relative_to(ROOT))] = digest(file)
@@ -396,117 +412,6 @@ def provision_native(spec: dict) -> None:
     provision_texture_encoder(spec)
 
 
-def provision_builtin_mods(spec: dict) -> None:
-    """The code mods built into the app (mods/builtin.json), each file checked against its pin, into .tools/builtin-mods.
-
-    A mod comes from its pinned release. Until the release exists (its URL is still a <placeholder>), a copy of the same
-    files in the mod's local_stand_in folder is used; with neither, the app is built without that mod.
-    """
-    if BUILTIN_MODS.exists():
-        shutil.rmtree(BUILTIN_MODS)
-    for mod, entry in spec.get("builtin_mods", {}).items():
-        files = entry["files"]
-        released = not any(item["url"].startswith("<") for item in files.values())
-        stand_in = ROOT / entry["local_stand_in"]
-        if not released and not all((stand_in / name).is_file() for name in files):
-            print(f"{mod}: no release pinned yet and no copy in {entry['local_stand_in']}; building without it.", flush=True)
-            continue
-        sources = {}
-        for name, item in files.items():
-            source = download(f"{mod}-{name}", item) if released else stand_in / name
-            if digest(source) != item["sha256"]:
-                raise ValueError(f"{mod}: {source.relative_to(ROOT)} does not match its pin in tools/dependencies.json.")
-            sources[name] = source
-        BUILTIN_MODS.mkdir(parents=True, exist_ok=True)
-        for name, source in sources.items():
-            shutil.copy2(source, BUILTIN_MODS / name)
-        print(f"{mod} {entry['version']} built in ({'release' if released else 'local stand-in'}).", flush=True)
-
-
-def relay_address(url: str) -> str:
-    """wss://<host> or https://<host>, as the app accepts it (src/STS2Mobile.Platform/RelaySettings.cs); ValueError otherwise."""
-    parts = urllib.parse.urlsplit(url.strip())
-    try:
-        port = parts.port
-    except ValueError:
-        port = -1
-    host = parts.hostname or ""
-    if (
-        parts.scheme not in {"wss", "https"}
-        or not host
-        or port not in (None, 443)
-        or parts.username
-        or parts.password
-        or parts.path not in ("", "/")
-        or parts.query
-        or parts.fragment
-        or "." not in host
-        or host.endswith(".")
-        or not re.fullmatch(r"[a-z0-9.-]+", host)
-        or re.fullmatch(r"[0-9.]+", host)
-    ):
-        raise ValueError("a relay address is wss://<host> or https://<host> on port 443, with nothing after the host.")
-    return f"{parts.scheme}://{host}"
-
-
-def relay_from_file(text: str, name: str) -> str | None:
-    """The relay a QuickMatchRelay.cfg names, or None when it names none or says enabled = false.
-
-    The format the app reads: `key = value` lines (`relay = https://<host>`, `enabled = true|false`) and # comments. Any
-    problem stops setup, where the app would silently drop the relay."""
-    values: dict[str, str] = {}
-    for number, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, equals, value = line.partition("=")
-        key, value = key.strip().lower(), value.strip()
-        if not equals or not key:
-            raise ValueError(f"{name} line {number}: expected key = value")
-        if key in values:
-            raise ValueError(f"{name} line {number}: {key} is set twice")
-        if key == "enabled" and value.lower() not in {"true", "on", "yes", "false", "off", "no"}:
-            raise ValueError(f"{name} line {number}: enabled is true or false")
-        if key not in {"enabled", "relay"}:
-            raise ValueError(f'{name} line {number}: unknown setting "{key}" (known: enabled, relay)')
-        if key == "relay":
-            try:
-                value = relay_address(value)
-            except ValueError as error:
-                raise ValueError(f"{name} line {number}: {error}") from None
-        values[key] = value
-    if values.get("enabled", "true").lower() in {"false", "off", "no"}:
-        return None
-    return values.get("relay")
-
-
-def provision_quickmatch_relay() -> None:
-    """QuickMatch's relay, chosen by whoever builds the app, never by a tracked file.
-
-    QUICKMATCH_RELAY=wss://<host> (or https://<host>) in the environment, else .local/QuickMatchRelay.cfg, both checked as
-    the app checks them. With neither, the app has no relay and QuickMatch matches over Steam lobby chat.
-    """
-    if not (BUILTIN_MODS / "QuickMatch.dll").is_file():
-        return
-    url = os.environ.get("QUICKMATCH_RELAY", "").strip()
-    if url:
-        try:
-            relay, source = relay_address(url), "QUICKMATCH_RELAY"
-        except ValueError as error:
-            raise ValueError(f"QUICKMATCH_RELAY: {error}") from None
-    elif RELAY_FILE.is_file():
-        source = RELAY_FILE.relative_to(ROOT).as_posix()
-        relay = relay_from_file(RELAY_FILE.read_text(), source)
-        if relay is None:
-            print(f"QuickMatch: {source} sets no relay; matches use Steam lobby chat.", flush=True)
-            return
-    else:
-        print("QuickMatch: no relay set (QUICKMATCH_RELAY or .local/QuickMatchRelay.cfg); matches use Steam lobby chat.")
-        return
-    (BUILTIN_MODS / "QuickMatchRelay.cfg").write_text(f"relay = {relay}\n")
-    print(f"QuickMatch relay built in, from {source}.", flush=True)
-
-
 def provision_texture_encoder(spec: dict) -> None:
     import build_texture_encoder as encoder
 
@@ -528,11 +433,11 @@ def provision_texture_encoder(spec: dict) -> None:
     )
 
 
-def prepare_assets(spec: dict, contents: Path, environment: dict) -> None:
+def prepare_assets(profile: dict, contents: Path, environment: dict) -> None:
     """Stage the game's resources, then the phone textures and scenes made from them."""
     stage(
         "assets",
-        {"pack": spec["game"]["pack_sha256"]} | stage_fingerprint("assets"),
+        {"pack": profile["pack_sha256"]} | stage_fingerprint("assets"),
         [ASSETS],
         lambda: run(
             [
@@ -579,13 +484,33 @@ def prepare_steam(environment: dict) -> None:
     )
 
 
+def prepare_harmony(environment: dict) -> None:
+    stage(
+        "harmony",
+        stage_fingerprint("harmony"),
+        [HARMONY],
+        lambda: run(["bash", "scripts/stage-harmony.sh", str(HARMONY)], "Prepare Harmony", environment),
+    )
+
+
 def pipeline(environment: dict, prepare_only: bool, install: bool = False) -> None:
     prepare_steam(environment)
+    prepare_harmony(environment)
     run(
-        [str(PYTHON), "tools/prepare_full_game_project.py", "--steam", str(STEAM / "steam")],
+        [
+            str(PYTHON),
+            "tools/prepare_full_game_project.py",
+            "--steam",
+            str(STEAM / "steam"),
+            "--harmony",
+            str(HARMONY / "harmony"),
+        ],
         "Prepare host project",
         environment,
     )
+    # After the host's staged SteamKit2 and Harmony are in place, which it builds against, and before anything builds
+    # the patcher, which embeds the list (src/STS2Mobile.GamePatcher).
+    run(["bash", "scripts/list-game-references.sh"], "List game references", environment)
     run(["bash", "scripts/export-host.sh"], "Export host", environment)
     if install:
         # Signed with .local/device.json; its own steps print as it goes, and its logs are .work/logs/mono-*.log.
@@ -619,7 +544,7 @@ def main() -> None:
     if options.check:
         return
     if options.install:
-        # Before any download, so a missing Apple ID or iPhone stops setup in seconds.
+        # Before the toolchain download, so a missing Apple ID or iPhone stops setup in seconds.
         install_app.configure(options.team, options.device)
     STATE.mkdir(parents=True, exist_ok=True)
     with (STATE / "setup.lock").open("w") as lock:
@@ -631,8 +556,6 @@ def main() -> None:
         provision_library_builder(spec)
         provision_godot(spec["downloads"], environment)
         provision_native(spec)
-        provision_builtin_mods(spec)
-        provision_quickmatch_relay()
         pipeline(environment, options.prepare_only, options.install)
 
 

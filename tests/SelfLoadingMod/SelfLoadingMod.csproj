@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- A mod that loads its own files from its folder, as RitsuLib and ARAM: Mayhem do, to check on the simulator that an imported
+       mod keeps its folder's names and bytes ("Test mods" in BUILDING.md). build-package.sh makes its zip. -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>SelfLoading</AssemblyName>
+    <RootNamespace>SelfLoading</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="SelfLoading.cs" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.2" ExcludeAssets="runtime" />
+    <PackageReference Include="GodotSharp" Version="4.5.1" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <!-- The library's private members are reached as the mod template's Publicize option reaches the game's: compiled against a
+       publicized copy, with IgnoresAccessChecksTo on this assembly for the runtime. -->
+  <ItemGroup>
+    <ProjectReference Include="Neighbour/Neighbour.csproj" Private="false" />
+    <PackageReference Include="Krafs.Publicizer" Version="2.3.0" PrivateAssets="all" />
+    <Publicize Include="Neighbour" />
+  </ItemGroup>
+</Project>

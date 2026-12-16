@@ -4,10 +4,10 @@ using Mono.Cecil.Cil;
 namespace STS2Mobile.GamePatcher;
 
 // Mods: the game's own loader runs (consent, toggles, dependencies, versions, separate modded saves),
-// but it can only reach mod code the app prepared and registered; it never reads a mod DLL itself.
-// iOS forbids runtime code generation (there is no JIT), so Harmony cannot patch at run time: code
-// mods are pinned and their patches woven in when the game is prepared (mods/builtin.json, Weaver).
-// .pck mods without scripts are read from the app's own mods folder. Every redirect fails closed.
+// but it reads only the manifests the app published for this start, and it loads mod code only through
+// the app: a mod woven in at preparation, or the DLL of an imported mod stored with code, whose PatchAll
+// runs on the app's own Harmony copy, which applies patches as Mono hot reload updates because iOS allows
+// no JIT. Every redirect fails closed.
 internal static class ModLoaderPatches
 {
     private const string ModManager = "MegaCrit.Sts2.Core.Modding.ModManager";
@@ -21,21 +21,35 @@ internal static class ModLoaderPatches
             patch.Record(scan.FullName, "Look for mods in the app's own mods folder, not inside the read-only app bundle.");
         }),
         new("No Steam Workshop check", true, patch =>
-            patch.Complete(patch.Method(ModManager, "CheckSteamBranchSupport"), "No Steam Workshop query on iOS; Workshop mods are never read.")),
+            patch.Complete(patch.Method(ModManager, "CheckSteamBranchSupport"), "The game's own Steam Workshop query needs Steamworks; Workshop mods come through the launcher's importer.")),
+        new("Only manifests the app published", true, patch =>
+        {
+            var read = patch.Method(ModManager, "ReadModManifest");
+            if (!read.IsStatic || read.Parameters.FirstOrDefault()?.ParameterType.FullName != "System.String" || read.ReturnType.IsValueType)
+                throw new InvalidOperationException("Unexpected signature of ReadModManifest.");
+            var il = read.Body.GetILProcessor();
+            var first = read.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, patch.Adapter("BuiltInMods", "ReadsManifest")));
+            il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ldnull));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            patch.Record(read.FullName, "The loader reads a .json file as a mod manifest only when the app published it for this start.");
+        }),
         new("Mod code only from the app", true, LoadModsFromTheApp),
         new("Mods screen opens Files", false, patch =>
             patch.Replace(patch.Method("MegaCrit.Sts2.Core.Nodes.Screens.ModdingScreen.NModdingScreen", "OnGetModsPressed"),
-                "The Steam Workshop button opens the Files picker for a script-free .pck mod instead (the host checks it before installing).", il =>
+                "The Steam Workshop button opens the Files picker for a mod's .zip; the host checks it and asks before installing a mod with code.", il =>
                 {
                     il.Emit(OpCodes.Call, patch.Adapter("ModImportRequests", "Request"));
                     il.Emit(OpCodes.Ret);
                 })),
-        new("No Harmony at run time", true, patch =>
+        new("No Harmony in the game's assembly", true, patch =>
         {
             var harmony = patch.Method(ModManager, "HasHarmonyPatches");
             var resolve = patch.Method(ModManager, "HandleAssemblyResolveFailure");
-            patch.Noop(harmony, "No runtime Harmony patches: iOS forbids runtime code generation, so mod patches are woven in ahead of time.");
-            patch.Noop(resolve, "No mod assembly resolution or Harmony type discovery on iOS.");
+            patch.Noop(harmony, "Says no without asking Harmony, so a launch with mods off loads none. Only the removed crash reporter and the feedback form's modded flag ask, and that flag also follows the loaded mods.");
+            patch.Noop(resolve, "Resolves nothing: its fallback names the game's own Harmony. A mod's references to sts2 and to the app's Harmony resolve by name.");
         }),
     ];
 
@@ -62,6 +76,20 @@ internal static class ModLoaderPatches
         return patch.Changes;
     }
 
+    /// <summary>
+    /// For <c>sts2.dll</c> only: mods patch the game with hot reload updates, and Mono applies one only to an assembly whose
+    /// <c>DebuggableAttribute</c> turns optimizations off. The game is a release build, so its attribute does not.
+    /// </summary>
+    public static PatchChange MarkUpdatable(AssemblyDefinition game)
+    {
+        const int disableOptimizations = 0x100;
+        var debuggable = game.CustomAttributes.Where(a => a.AttributeType.FullName == "System.Diagnostics.DebuggableAttribute").ToList();
+        if (debuggable is not [{ ConstructorArguments: [var modes] } attribute])
+            throw new InvalidOperationException("The game has no DebuggableAttribute(DebuggingModes) to mark it updatable.");
+        attribute.ConstructorArguments[0] = new CustomAttributeArgument(modes.Type, Convert.ToInt32(modes.Value) | disableOptimizations);
+        return new PatchChange(null, game.Name.Name, "Optimizations off in the assembly's DebuggableAttribute, so mods can patch it with hot reload updates.");
+    }
+
     private static void LoadModsFromTheApp(GamePatch patch)
     {
         var load = patch.Method(ModManager, "TryLoadMod");
@@ -80,7 +108,7 @@ internal static class ModLoaderPatches
         harmony.Set(OpCodes.Call, patch.Adapter("BuiltInMods", "CreatePatcher"));
         patchAll.Set(OpCodes.Call, patch.Adapter("BuiltInMods", "PatchAll"));
         foreach (var local in load.Body.Variables.Where(v => v.VariableType.FullName == "HarmonyLib.Harmony")) local.VariableType = patch.Module.TypeSystem.Object;
-        patch.Record(load.FullName, "Mod code comes only from assemblies compiled into the app; a DLL on disk is never read. Harmony patches are woven at build time.");
+        patch.Record(load.FullName, "Mod code loads only through the app: a woven mod, or the DLL of an imported mod the app published, with PatchAll on the app's Harmony copy.");
     }
 
     private static MethodDefinition StateMachineBody(MethodDefinition method) =>

@@ -1,7 +1,7 @@
-// QuickMatch voice chat on the iPhone: the microphone, and the teammates' voices coming out.
+// Voice chat on the iPhone: the microphone, and the teammates' voices coming out.
 //
-// The managed side (STS2Mobile.Platform/VoiceAudio.cs, used by STS2Mobile.GameHost/PhoneVoiceDevice.cs)
-// looks the sts2_voice_* functions up in the app by name. Nothing here runs until the player turns their mic on in a quick match or a
+// The managed side (STS2Mobile.Platform/VoiceAudio.cs, used by STS2Mobile.Platform/PhoneVoiceDevice.cs)
+// looks the sts2_voice_* functions up in the app by name. Nothing here runs until the player turns their mic on or a
 // teammate speaks; the game's own sound (FMOD) is never touched.
 //
 // - Playing: one AVAudioEngine whose source node plays 16 kHz mono voice from a ring buffer that the
@@ -97,7 +97,6 @@ std::atomic<bool> gOutputWanted{false};
 std::atomic<bool> gCaptureRunning{false};
 std::atomic<bool> gCaptureFailed{false};
 std::atomic<int> gRoute{0};
-std::atomic<bool> gEngineRunning{false};
 // Between the two.
 std::atomic<bool> gPassQueued{false};
 std::atomic<bool> gRestart{false};
@@ -121,7 +120,6 @@ CFAbsoluteTime gOutputFailedAt = 0;
 os_unfair_lock gErrorLock = OS_UNFAIR_LOCK_INIT;
 char gLastError[256] = "";
 char gErrorForGame[256] = "";   // game thread only
-char gStateForGame[512] = "";   // game thread only
 
 void SetError(const char *what, NSError *error) {
 	os_unfair_lock_lock(&gErrorLock);
@@ -356,7 +354,6 @@ void Reconcile() {
 			}
 		}
 	}
-	gEngineRunning.store(gEngine != nil && gEngine.isRunning);
 	gCaptureRunning.store(gEngine != nil && gEngine.isRunning && gTapInstalled);
 	gRoute.store(gVoiceProcessing ? 2 : (gSpeaker ? 1 : 0));
 }
@@ -391,7 +388,7 @@ void Check() {
 
 }  // namespace
 
-// 0 cannot record, 1 not asked yet, 2 asking, 3 refused, 4 ready (VoiceCaptureState in QuickMatch).
+// 0 cannot record, 1 not asked yet, 2 asking, 3 refused, 4 ready (MicrophoneState).
 extern "C" __attribute__((visibility("default"))) int sts2_voice_capture_state(void) {
 	if (gAsking.load()) {
 		return 2;
@@ -495,36 +492,13 @@ extern "C" __attribute__((visibility("default"))) const char *sts2_voice_last_er
 	return gErrorForGame;
 }
 
-NSString *PortNames(NSArray<AVAudioSessionPortDescription *> *ports) {
-	NSMutableArray<NSString *> *names = [NSMutableArray array];
-	for (AVAudioSessionPortDescription *port in ports) {
-		[names addObject:port.portType];
-	}
-	return names.count > 0 ? [names componentsJoinedByString:@"+"] : @"none";
-}
-
-// For the log: what the voice engine runs and the audio session it shares with the game's sound
-// (FMOD), read on the game thread. The managed side logs it when it changes.
-extern "C" __attribute__((visibility("default"))) const char *sts2_voice_audio_state(void) {
-	AVAudioSession *session = [AVAudioSession sharedInstance];
-	NSString *engine = !gEngineRunning.load() ? @"off" : !gCaptureRunning.load() ? @"voice output" :
-		gRoute.load() == 2 ? @"voice output and mic with echo removal" : @"voice output and mic";
-	NSString *category = [session.category stringByReplacingOccurrencesOfString:@"AVAudioSessionCategory" withString:@""];
-	NSString *mode = [session.mode stringByReplacingOccurrencesOfString:@"AVAudioSessionMode" withString:@""];
-	NSString *text = [NSString stringWithFormat:@"engine %@; session %@ %@ options 0x%lx; %.0f Hz, buffer %.1f ms, out %@ (%ld ch), in %@",
-		engine, category, mode, (unsigned long)session.categoryOptions, session.sampleRate, session.IOBufferDuration * 1000.0,
-		PortNames(session.currentRoute.outputs), (long)session.outputNumberOfChannels, PortNames(session.currentRoute.inputs)];
-	snprintf(gStateForGame, sizeof gStateForGame, "%s", text.UTF8String);
-	return gStateForGame;
-}
-
 // Holding the functions here keeps the linker from removing them: nothing in the app calls them
 // directly, the managed host finds them by name.
 static void *volatile gExports[] = {
 	(void *)&sts2_voice_capture_state, (void *)&sts2_voice_request_permission, (void *)&sts2_voice_start_capture,
 	(void *)&sts2_voice_stop_capture, (void *)&sts2_voice_capture_status, (void *)&sts2_voice_read,
 	(void *)&sts2_voice_queued, (void *)&sts2_voice_play, (void *)&sts2_voice_stop_output, (void *)&sts2_voice_route,
-	(void *)&sts2_voice_last_error, (void *)&sts2_voice_audio_state
+	(void *)&sts2_voice_last_error
 };
 
 __attribute__((constructor)) static void STS2KeepVoiceExports(void) {

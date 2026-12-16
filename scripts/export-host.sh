@@ -25,7 +25,10 @@ mkdir -p "$out/export"
 scripts/godot.sh --headless --editor --path "$host" \
     --export-release 'iOS Full Game' "$repo_root/$out/export/FullGame.xcodeproj" \
     > "$out/export.log" 2>&1
-if grep -q 'ERROR:' "$out/export.log"; then
+# Godot can print one editor settings error while it shuts down after a finished export; any other error fails the export.
+if awk '/\[ DONE \].*export/ { done = 1 }
+        /ERROR:/ && !(done && /EditorSettings::get_singleton\(\)->has_setting/) { found = 1 }
+        END { exit !found }' "$out/export.log"; then
     echo "Host export failed. Inspect $out/export.log and the Godot MSBuild log; stale output is rejected." >&2
     exit 1
 fi

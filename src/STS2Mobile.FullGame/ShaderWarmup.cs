@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using Godot;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.FullGame;
 
@@ -18,8 +19,6 @@ namespace STS2Mobile.FullGame;
 public sealed partial class ShaderWarmup : Node
 {
     private const string Directory = "res://warmup/";
-    private const string Marker = "user://shader-warmup-done.txt";
-    private const string EngineCache = "user://shader_cache";
     private const int CanvasBatch = 6;
     // Process frames, not draw callbacks: the engine skips drawing whenever the window cannot be
     // shown, and a wait for a draw would then never end.
@@ -34,13 +33,13 @@ public sealed partial class ShaderWarmup : Node
             string text = FileAccess.FileExists(Directory + "inventory.json") ? FileAccess.GetFileAsString(Directory + "inventory.json") : "";
             if (text.Length == 0) return false;
             using var inventory = Json.ParseString(text).AsGodotDictionary();
-            return !(FileAccess.FileExists(Marker) && FileAccess.GetFileAsString(Marker) == Stamp(inventory) && DirAccess.DirExistsAbsolute(EngineCache));
+            return !ShaderWarmupCache.IsCurrent(ProjectSettings.GlobalizePath("user://"), Stamp(inventory));
         }
     }
 
     /// <summary>
-    /// What the marker holds, so a different game build warms up again: the build, from the manifest it came from (a tested version's profile
-    /// can keep an older stamp, so an install that already warmed up does not do it again), then the inventory's facts.
+    /// What the marker holds, so a different game build warms up again: the build, from the manifest it came from, then the inventory's
+    /// facts.
     /// </summary>
     private static string Stamp(Godot.Collections.Dictionary inventory)
     {
@@ -85,9 +84,9 @@ public sealed partial class ShaderWarmup : Node
                 progress(++done, total);
             }
             await DrawAsync(viewport, BuiltInMaterials(white));
+            int files = ShaderWarmupCache.Record(ProjectSettings.GlobalizePath("user://"), stamp);
+            GD.Print($"Warmup: recorded {files} shader cache files.");
             progress(++done, total);
-            using var marker = FileAccess.Open(Marker, FileAccess.ModeFlags.Write);
-            marker.StoreString(stamp);
         }
         finally { viewport.QueueFree(); }
     }

@@ -1,6 +1,6 @@
 """Re-encode the game's desktop block-compressed textures as ASTC for the phone.
 
-The desktop game ships 1,244 textures as S3TC or BPTC. The iPhone's GPU cannot sample those, so the
+The desktop game ships its textures as S3TC or BPTC. The iPhone's GPU cannot sample those, so the
 engine unpacks each one to RGBA8 when it loads: four to eight times the memory and a pause per load.
 On an iPhone 11 Pro that puts the game at 1,965 MB on its main menu, enough for iOS to end the
 app when a finished run returns there.

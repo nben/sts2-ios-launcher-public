@@ -97,6 +97,21 @@ public sealed class BuiltInModTests(RegisteredGoodMod registered) : IClassFixtur
     public void NoCodeFileIsWritten() =>
         Assert.False(File.Exists(Path.Combine(PrepareModsFolder(), "GoodMod", "GoodMod.dll")));
 
+    [Fact]
+    public void WriteManifestsOverwritesAtomicallyWithoutLeavingPartials()
+    {
+        string mods = PrepareModsFolder();
+        string manifest = Path.Combine(mods, "GoodMod", "GoodMod.json");
+        File.WriteAllText(manifest, "{\"id\":\"GoodMod\",\"stale\":true}");
+
+        BuiltInMods.WriteManifests(mods);
+
+        Assert.Equal("{\"id\":\"GoodMod\"}", File.ReadAllText(manifest));
+        Assert.Equal(["GoodMod"], File.ReadAllLines(Path.Combine(mods, ".builtin")));
+        Assert.False(File.Exists(manifest + ".partial"));
+        Assert.False(File.Exists(Path.Combine(mods, ".builtin.partial")));
+    }
+
     // A mods folder from an earlier start: a built-in mod that is gone and a mod imported on the phone.
     private string PrepareModsFolder()
     {

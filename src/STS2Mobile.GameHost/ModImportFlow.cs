@@ -16,7 +16,8 @@ namespace STS2Mobile.GameHost;
 /// <summary>
 /// "Add mod from Files" on the game's Mods screen: opens the Files picker, has
 /// <see cref="ModImport"/> check the chosen .zip and install it into the app's mods folder, and tells
-/// the player what happened in the game's own popups. The game's loader picks a new mod up at the next
+/// the player what happened in the game's own popups. A .zip opened in the app from another app while
+/// the game runs comes the same way. The game's loader picks a new mod up at the next
 /// launch, through its own consent and toggle flow. A failure here leaves the Mods screen as it was.
 /// </summary>
 public sealed partial class ModImportFlow : Node
@@ -29,7 +30,7 @@ public sealed partial class ModImportFlow : Node
     public override void _Ready()
     {
         ProcessMode = ProcessModeEnum.Always;
-        SetProcess(false);
+        SetProcess(FilesPicker.Available);
         ModImportRequests.Bind(OnRequested);
         GetTree().NodeAdded += OnNodeAdded;
     }
@@ -63,17 +64,20 @@ public sealed partial class ModImportFlow : Node
             return;
         }
         _picking = true;
-        SetProcess(true);
     }
 
+    /// <summary>Waits for the picker's choice, and between choices for a .zip from Open In, which waits until the game can show its popups.</summary>
     public override void _Process(double delta)
     {
-        var result = FilesPicker.Poll(out string? path);
+        if (_installing || (!_picking && NModalContainer.Instance == null)) return;
+        bool picking = _picking;
+        string? path;
+        var result = picking ? FilesPicker.Poll(out path) : FilesPicker.PollIncoming(out path);
         if (result == FilesPickerResult.Nothing) return;
         _picking = false;
-        SetProcess(false);
         if (result == FilesPickerResult.Picked) Report(InstallAsync(path!), "Mod import");
-        else if (result == FilesPickerResult.Failed) Report(TellAsync("The chosen file could not be read."), "Mod import notice");
+        else if (result == FilesPickerResult.Failed)
+            Report(TellAsync(picking ? "The chosen file could not be read." : "The zip from the other app could not be read."), "Mod import notice");
     }
 
     private async Task InstallAsync(string archive)

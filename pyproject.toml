@@ -8,6 +8,7 @@ src = ["tools"]
 "tools/setup_ios.py" = "py39"
 # setup_ios.py imports it.
 "tools/install_app.py" = "py39"
+"tools/dotnet_environment.py" = "py39"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

@@ -5,9 +5,9 @@ using STS2Mobile.Platform;
 namespace STS2Mobile.FullGame;
 
 /// <summary>
-/// One line a second in the game's log for measuring a play session, read by tools/mono/analyze_session.py. It keeps
-/// the fields of the first measurements' lines, under the tag [stats] (older logs say [proof]), and adds what those
-/// could not say: the worst frame of the second, the memory iOS counts against the app, the heat and the battery. A long frame also
+/// One <c>[stats]</c> line a second in the game's log for measuring a play session, read by tools/mono/analyze_session.py: frame
+/// rate, process time and the worst frame of the second, static, managed, video and malloc memory, the memory iOS counts against the
+/// app and its peak, object counts, garbage collections, the heat, the battery, CPU time, energy and GPU errors. A long frame also
 /// gets its own line at once, so it lands in the log beside what the game was doing.
 /// </summary>
 public partial class SessionStats : Node
@@ -16,6 +16,7 @@ public partial class SessionStats : Node
     private const double SampleSeconds = 1;
     private const int Megabyte = 1024 * 1024;
     private ulong _lastFrame, _worstFrame, _lastSample;
+    private bool _toldStopped;
 
     /// <summary>A mark on the same clock as the samples.</summary>
     public static void Mark(string name) => GD.Print($"[stats] {name} ms={Time.GetTicksMsec()}");
@@ -43,8 +44,13 @@ public partial class SessionStats : Node
             + $"orphans={Count(Performance.Monitor.ObjectOrphanNodeCount)} "
             + $"gc0={GC.CollectionCount(0)} gc1={GC.CollectionCount(1)} thermal={DevicePower.ThermalState()} "
             + $"battery={DevicePower.BatteryPercent()} power={DevicePower.BatteryState()} "
-            + $"cpu_s={cpu:F1} energy_j={energy:F1} at={DateTime.Now:HH:mm:ss}");
+            + $"cpu_s={cpu:F1} energy_j={energy:F1} gpu_errors={GpuWatch.Errors()} at={DateTime.Now:HH:mm:ss}");
         _worstFrame = 0;
+        if (!_toldStopped && GpuWatch.PictureStopped())
+        {
+            _toldStopped = true;
+            GD.Print($"[stats] picture_stopped ms={now / 1000} gpu_errors={GpuWatch.Errors()}");
+        }
     }
 
     private static long Count(Performance.Monitor monitor) => (long)Performance.GetMonitor(monitor);

@@ -3,47 +3,23 @@ using STS2Mobile.Platform;
 
 namespace STS2Mobile.GamePatcher;
 
-/// <summary>One code mod to weave into the game, with the hashes its files must have (mods/builtin.json).</summary>
+/// <summary>
+/// One built-in code mod to weave into the game, with the hashes its files must have (mods/builtin.json).
+/// Imported mods are never woven (<see cref="ImportedModFolder"/>).
+/// </summary>
 public sealed record BuiltInModInput(string Id, string DllPath, string ManifestPath, string DllSha256, string ManifestSha256, string? PckPath = null, string? PckSha256 = null)
 {
-    /// <summary>Imported sources are separate from the manifests and woven outputs the game reads.</summary>
-    public static IReadOnlyList<BuiltInModInput> InImportedFolder(string folder)
-    {
-        ModPackageImport.Recover(folder);
-        if (!Directory.Exists(folder)) return [];
-        var result = new List<BuiltInModInput>();
-        foreach (string directory in Directory.GetDirectories(folder).Order(StringComparer.Ordinal))
-        {
-            string id = Path.GetFileName(directory);
-            // Atomic imports may leave a temporary folder after an interrupted copy.
-            if (id.StartsWith('.')) continue;
-            if (!ModFiles.IsValidId(id)) throw new InvalidDataException("Invalid imported mod id: " + id);
-            if (ModPackageImport.IsReservedId(id)
-                || GameLayout.Files.Any(file => Path.GetFileName(file.GamePath).Equals(id + ".dll", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidDataException($"{id}: this assembly name is reserved by the game or app.");
-            string manifestPath = Path.Combine(directory, id + ".json");
-            var (manifestId, hasDll, hasPack) = ModPackageImport.ReadManifest(File.ReadAllText(manifestPath));
-            if (manifestId != id) throw new InvalidDataException($"{id}: the manifest names another id.");
-            if (!hasDll) continue; // Resource-only imports do not change the game's assembly.
-            string dll = Path.Combine(directory, id + ".dll");
-            string? pack = hasPack ? Path.Combine(directory, "prepared.pck") : null;
-            result.Add(new BuiltInModInput(id, dll, manifestPath, Sha256File.Of(dll), Sha256File.Of(manifestPath),
-                pack, pack == null ? null : Sha256File.Of(pack)));
-        }
-        return result;
-    }
-
     /// <summary>Reject a source changed after the preparation snapshot, before publishing its outputs.</summary>
     public void VerifyUnchanged()
     {
         if (Sha256File.Of(DllPath) != DllSha256 || Sha256File.Of(ManifestPath) != ManifestSha256
             || PckPath != null && Sha256File.Of(PckPath) != PckSha256)
-            throw new WeaveException($"{Id}: the imported files changed during preparation. Try again.");
+            throw new WeaveException($"{Id}: its files changed during preparation. Try again.");
     }
 
     /// <summary>
     /// The catalog this app was built with. Its mods sit in the original files (<c>mods/&lt;id&gt;.dll</c>, <c>.json</c> and an
-    /// optional <c>.pck</c>), written there from the app's own copies. An optional mod (QuickMatch) counts only when this app
+    /// optional <c>.pck</c>), written there from the app's own copies. An optional mod counts only when this app
     /// carries it, so a build without it never weaves a copy an earlier build left behind.
     /// </summary>
     public static IReadOnlyList<BuiltInModInput> InOriginalFolder(string original) =>

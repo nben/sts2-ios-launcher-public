@@ -3,10 +3,9 @@ using STS2Mobile.Tests;
 
 namespace STS2Mobile.Platform.Tests;
 
-/// <summary>QuickMatch's relay: exactly the one host from its settings file, its room paths, wss on 443 (NETWORK.md).</summary>
+/// <summary>A mod's relay: exactly the one host from its settings file, its room paths, wss on 443 (NETWORK.md).</summary>
 public sealed class RelayNetworkTests
 {
-    // A placeholder: the real host is never written into a tracked file.
     private const string Host = "relay.example.test";
     private readonly RelayNetworkPolicy _policy = new(Host);
 

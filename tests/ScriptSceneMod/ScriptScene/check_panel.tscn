@@ -1,0 +1,7 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://ScriptScene/CheckPanel.cs" id="1_panel"]
+
+[node name="CheckPanel" type="Control"]
+script = ExtResource("1_panel")
+Marker = 7

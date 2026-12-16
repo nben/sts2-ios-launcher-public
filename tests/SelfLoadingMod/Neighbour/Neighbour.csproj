@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The library SelfLoading loads by path from its own folder (lib/1.0/Neighbour.dll). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Neighbour</AssemblyName>
+    <!-- SelfLoading is compiled against a publicized copy of this library, and a reference assembly leaves private members out. -->
+    <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+  </PropertyGroup>
+</Project>

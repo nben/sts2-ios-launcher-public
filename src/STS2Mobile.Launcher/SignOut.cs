@@ -16,18 +16,23 @@ public static class SignOut
     public const string ConfirmLabel = "Sign out of Steam";
     public const string CancelLabel = "Cancel";
     public const string Working = "Signing out of Steam...";
-    public const string Question = "Sign out of Steam on this iPhone?\nThe game and your saves stay on this iPhone. To play again, you sign in again.";
-    private const string Kept = "The game and your saves are still on this iPhone.";
 
-    public static Notice Result(SignOutResult result) => result switch
+    public static string QuestionFor(string device = "iPhone") =>
+        $"Sign out of Steam on this {device}?\nThe game and your saves stay on this {device}. To play again, you sign in again.";
+
+    public static Notice Result(SignOutResult result, string device = "iPhone")
     {
-        { Forgotten: false, Revoked: true } => Notice.Failure("Sign-in not deleted",
-            "Steam has ended this iPhone's sign-in, so it no longer works, but it could not be deleted from this iPhone. Sign in again to play. " + Kept),
-        { Forgotten: false } => Notice.Failure("Not signed out",
-            "The sign-in could not be deleted from this iPhone, so it may come back when the app opens again. Try Sign out again. " + Kept),
-        { Revoked: true } => Notice.Success("Signed out",
-            "This iPhone is signed out of Steam, and Steam has ended its sign-in. Sign in again to play. " + Kept),
-        _ => Notice.Failure("Signed out on this iPhone only",
-            "This iPhone is signed out, but Steam could not be told to end the sign-in. It may still be listed under Authorized Devices in your Steam account's settings, where you can remove it. " + Kept),
-    };
+        string kept = $"The game and your saves are still on this {device}.";
+        return result switch
+        {
+            { Forgotten: false, Revoked: true } => Notice.Failure("Sign-in not deleted",
+                $"Steam has ended this {device}'s sign-in, so it no longer works, but it could not be deleted from this {device}. Sign in again to play. " + kept),
+            { Forgotten: false } => Notice.Failure("Not signed out",
+                $"The sign-in could not be deleted from this {device}, so it may come back when the app opens again. Try Sign out again. " + kept),
+            { Revoked: true } => Notice.Success("Signed out",
+                $"This {device} is signed out of Steam, and Steam has ended its sign-in. Sign in again to play. " + kept),
+            _ => Notice.Failure($"Signed out on this {device} only",
+                $"This {device} is signed out, but Steam could not be told to end the sign-in. It may still be listed under Authorized Devices in your Steam account's settings, where you can remove it. " + kept),
+        };
+    }
 }

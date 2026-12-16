@@ -12,6 +12,7 @@ from limit_particle_preprocess import (
     scene_limit,
     scene_steps,
 )
+from profiles import ASSET_PROFILE
 
 
 def emitter(name, *lines):
@@ -79,7 +80,7 @@ class ParticlePreprocessLimitTests(unittest.TestCase):
         (assets / "asset-report.json").write_text(
             json.dumps(
                 {
-                    "profile": "v0.111.0-full-assets-v1",
+                    "profile": ASSET_PROFILE,
                     "packSha256": "fixture",
                     "staged": [
                         {"path": name, "sha256": hashlib.sha256(data).hexdigest()} for name, data in files.items()

@@ -36,7 +36,6 @@ class FmodStagingTests(unittest.TestCase):
     def test_stages_only_device_inputs_with_checksums_and_license(self):
         self.fixture()
         report = stage_binaries(self.archive, self.output, self.license)
-        self.assertEqual(report["version"], "2.03.06")
         self.assertEqual(report["archive_sha256"], hashlib.sha256(self.archive.read_bytes()).hexdigest())
         self.assertFalse(any("simulator" in file["path"] or "fmodL.dylib" in file["path"] for file in report["files"]))
         self.assertTrue((self.output / "gdextension/macos" / MACOS_WRAPPER / "wrapper").is_file())

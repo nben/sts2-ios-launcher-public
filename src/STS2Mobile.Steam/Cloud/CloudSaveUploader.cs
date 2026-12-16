@@ -25,7 +25,7 @@ public sealed class CloudSaveUploader
     private readonly Func<ulong, bool, Task> _complete;
 
     public CloudSaveUploader(CloudClient cloud)
-        : this((uploads, deletes, cancellationToken) => cloud.BeginUploadBatchAsync(uploads, deletes).WaitAsync(cancellationToken),
+        : this((uploads, deletes, cancellationToken) => cloud.BeginUploadBatchAsync(uploads, deletes, cancellationToken),
                (file, batch, cancellationToken) => cloud.UploadAsync(file.Name, file.Content, file.Timestamp, batch, cancellationToken),
                (name, batch, cancellationToken) => cloud.DeleteAsync(name, batch, cancellationToken),
                cloud.CompleteUploadBatchAsync)

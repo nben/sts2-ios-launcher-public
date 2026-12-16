@@ -61,4 +61,20 @@ internal static class TestPack
         }
         return paths;
     }
+
+    public static byte[] Read(byte[] pack, string path)
+    {
+        using var reader = new BinaryReader(new MemoryStream(pack));
+        reader.BaseStream.Position = 24;
+        long fileBase = (long)reader.ReadUInt64();
+        reader.BaseStream.Position = (long)reader.ReadUInt64();
+        for (uint i = 0, count = reader.ReadUInt32(); i < count; i++)
+        {
+            string name = Encoding.UTF8.GetString(reader.ReadBytes((int)reader.ReadUInt32())).TrimEnd('\0');
+            long offset = (long)reader.ReadUInt64(), size = (long)reader.ReadUInt64();
+            reader.ReadBytes(20);
+            if (name == path) return pack[(int)(fileBase + offset)..(int)(fileBase + offset + size)];
+        }
+        throw new KeyNotFoundException(path);
+    }
 }

@@ -1,0 +1,10 @@
+{
+  "id": "SelfLoading",
+  "name": "Self-loading check",
+  "author": "sts2-ios-launcher",
+  "description": "Checks its own files by hash, loads a library from its folder and reads a zip in place, at the main menu.",
+  "version": "1.0.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": false
+}

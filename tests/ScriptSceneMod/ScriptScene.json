@@ -1,0 +1,10 @@
+{
+  "id": "ScriptScene",
+  "name": "Script scene check",
+  "author": "sts2-ios-launcher",
+  "description": "Instantiates a scene of its pack whose script is a class of its own assembly, and logs what it got.",
+  "version": "1.0.0",
+  "has_pck": true,
+  "has_dll": true,
+  "affects_gameplay": false
+}

@@ -28,13 +28,12 @@ public static unsafe class VoiceAudio
     private static readonly delegate* unmanaged<void> StopOutputFunction = (delegate* unmanaged<void>)Export("sts2_voice_stop_output");
     private static readonly delegate* unmanaged<int> RouteFunction = (delegate* unmanaged<int>)Export("sts2_voice_route");
     private static readonly delegate* unmanaged<nint> ErrorFunction = (delegate* unmanaged<nint>)Export("sts2_voice_last_error");
-    private static readonly delegate* unmanaged<nint> AudioStateFunction = (delegate* unmanaged<nint>)Export("sts2_voice_audio_state");
 
     /// <summary>True when the app carries every voice function.</summary>
     public static bool Available =>
         StateFunction != null && RequestFunction != null && StartFunction != null && StopFunction != null && StatusFunction != null &&
         ReadFunction != null && QueuedFunction != null && PlayFunction != null && StopOutputFunction != null && RouteFunction != null &&
-        ErrorFunction != null && AudioStateFunction != null;
+        ErrorFunction != null;
 
     /// <summary>One of <see cref="Unsupported"/>, <see cref="NeedsPermission"/>, <see cref="Asking"/>, <see cref="Denied"/>, <see cref="Ready"/>.</summary>
     public static int CaptureState() => StateFunction != null ? StateFunction() : Unsupported;
@@ -103,13 +102,6 @@ public static unsafe class VoiceAudio
 
     public static string LastError() =>
         ErrorFunction != null && Marshal.PtrToStringUTF8(ErrorFunction()) is { Length: > 0 } error ? error : "no reason given";
-
-    /// <summary>
-    /// For the log: what the voice engine runs, and the audio session it shares with the game's sound
-    /// (category, sample rate, buffer and route).
-    /// </summary>
-    public static string AudioState() =>
-        AudioStateFunction != null && Marshal.PtrToStringUTF8(AudioStateFunction()) is { Length: > 0 } state ? state : "unknown";
 
     private static nint Export(string name) => NativeExports.Find(name);
 }

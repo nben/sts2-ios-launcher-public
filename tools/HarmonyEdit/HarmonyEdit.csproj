@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The input this tool edits (scripts/stage-harmony.sh), fetched into the package folder and never referenced. -->
+    <PackageDownload Include="Lib.Harmony" Version="[2.4.2]" />
+  </ItemGroup>
+</Project>

@@ -4,7 +4,7 @@ using STS2Mobile.Steam.Abstractions;
 
 namespace STS2Mobile.FullGame;
 
-/// <summary>Routes Steam service diagnostics to the persistent development log. Messages carry no credentials.</summary>
+/// <summary>Routes Steam service messages to the game's log. Messages carry no credentials.</summary>
 public sealed class GodotSteamLogger : ILogger
 {
     public static readonly GodotSteamLogger Instance = new();

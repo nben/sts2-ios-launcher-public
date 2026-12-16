@@ -4,7 +4,7 @@
 Usage: analyze_session.py <log>
 
 The phases come from the game's own log lines, which sit between the launcher's one-a-second
-[stats] samples (SessionStats.cs; older logs tag them [proof]), so nobody has to note the times during play. The log quotes
+[stats] samples (SessionStats.cs), so nobody has to note the times during play. The log quotes
 no game file's content, but it stays gitignored like every log of a run.
 """
 
@@ -12,10 +12,10 @@ import re
 import statistics
 import sys
 
-STAT = re.compile(r"\[(?:stats|proof)\] ms=(\d+) fps=([\d.]+) process_ms=([\d.]+) static_mb=\d+ managed_mb=(\d+)(.*)")
+STAT = re.compile(r"\[stats\] ms=(\d+) fps=([\d.]+) process_ms=([\d.]+) static_mb=\d+ managed_mb=(\d+)(.*)")
 EXTRA = re.compile(r"(\w+)=(\S+)")
-MARK = re.compile(r"\[(?:stats|proof)\] (launcher-ready|game-start|main-menu) ms=(\d+)")
-HITCH = re.compile(r"\[(?:stats|proof)\] hitch ms=(\d+) frame_ms=(\d+)")
+MARK = re.compile(r"\[stats\] (launcher-ready|game-start|main-menu) ms=(\d+)")
+HITCH = re.compile(r"\[stats\] hitch ms=(\d+) frame_ms=(\d+)")
 ENCOUNTER = re.compile(r"Creating NCombatRoom with mode=\w+ encounter=(\w+)")
 ROOM = re.compile(r"Preloading '(\w+) Room' assets")
 # Coming back to the app after a notification or Control Center: the frame spans the time away.

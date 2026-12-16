@@ -45,14 +45,95 @@ class ScanTests(unittest.TestCase):
     def test_a_host_only_app_passes(self):
         self.assertEqual(scan.scan(self.ipa()), [])
 
+    def test_only_bundled_atkinson_fonts_are_allowed_in_main_pack(self):
+        atkinson = {
+            "fonts/AtkinsonHyperlegibleNext.ttf.import": b"imp",
+            "fonts/AtkinsonHyperlegibleMono.ttf.import": b"imp",
+            "fonts/AtkinsonHyperlegibleNext-OFL.txt": b"ofl",
+            "fonts/AtkinsonHyperlegibleMono-OFL.txt": b"ofl",
+            ".godot/imported/AtkinsonHyperlegibleNext.ttf-abc.fontdata": b"font",
+            ".godot/imported/AtkinsonHyperlegibleMono.ttf-def.fontdata": b"font",
+        }
+        self.assertEqual(scan.scan(self.ipa(pack_files=HOST_FILES | atkinson)), [])
+        other_fonts = {
+            "fonts/Grenze.ttf.import": b"imp",
+            "fonts/Other-OFL.txt": b"ofl",
+            ".godot/imported/Grenze.ttf-abc.fontdata": b"font",
+        }
+        problems = scan.scan(self.ipa(pack_files=HOST_FILES | other_fonts))
+        self.assertEqual(
+            problems,
+            [
+                "the main pack has .godot/imported/Grenze.ttf-abc.fontdata",
+                "the main pack has fonts/Grenze.ttf.import",
+                "the main pack has fonts/Other-OFL.txt",
+            ],
+        )
+
     def test_a_game_assembly_anywhere_fails(self):
         problems = scan.scan(self.ipa(others={"Payload/FullGame.app/Frameworks/x/sts2.dll": b"code"}))
         self.assertEqual(len(problems), 1)
         self.assertIn("sts2.dll", problems[0])
 
+    def test_uppercase_game_file_names_and_packs_fail(self):
+        problems = scan.scan_names(
+            [
+                "Payload/FullGame.app/STS2.DLL",
+                "Payload/FullGame.app/Other.DLL",
+                "Payload/FullGame.app/GAME.PCK",
+                "Payload/FullGame.app/FULLGAME.PCK",
+                "Payload/FullGame.app/RELEASE_INFO.JSON",
+                "Payload/FullGame.app/Audio.BANK",
+                "Payload/FullGame.app/FullGame.pck",
+            ]
+        )
+        self.assertEqual(len(problems), 6)
+
     def test_any_loose_assembly_or_second_pack_fails(self):
         problems = scan.scan(self.ipa(others={"Payload/FullGame.app/Other.dll": b"code", "Payload/FullGame.app/game.pck": b"x"}))
         self.assertEqual(len(problems), 2)
+
+    def test_fullgame_pck_outside_app_root_fails(self):
+        problems = scan.scan_names(
+            [
+                "FullGame.pck",
+                "Payload/FullGame.pck",
+                "Payload/FullGame.app/nested/FullGame.pck",
+                "Other/FullGame.app/FullGame.pck",
+                "Payload/FullGame.app/FullGame.pck",
+            ]
+        )
+        self.assertEqual(
+            problems,
+            [
+                "the IPA has another pack: FullGame.pck",
+                "the IPA has another pack: Payload/FullGame.pck",
+                "the IPA has another pack: Payload/FullGame.app/nested/FullGame.pck",
+                "the IPA has another pack: Other/FullGame.app/FullGame.pck",
+            ],
+        )
+        nested = scan.scan(self.ipa(others={"Payload/FullGame.app/nested/FullGame.pck": b"x"}))
+        self.assertEqual(nested, ["the IPA has another pack: Payload/FullGame.app/nested/FullGame.pck"])
+
+    def test_nested_cs_and_multi_segment_wildcards_in_main_pack_fail(self):
+        problems = scan.scan(
+            self.ipa(
+                pack_files=HOST_FILES
+                | {
+                    "sub/Game.cs": b"\n",
+                    "a/b/Launcher.cs": b"\n",
+                    ".godot/exported/1/2/export-abc-Launcher.scn": b"scene",
+                }
+            )
+        )
+        self.assertEqual(
+            problems,
+            [
+                "the main pack has .godot/exported/1/2/export-abc-Launcher.scn",
+                "the main pack has a/b/Launcher.cs",
+                "the main pack has sub/Game.cs",
+            ],
+        )
 
     def test_release_info_fails(self):
         self.assertTrue(scan.scan(self.ipa(others={"Payload/FullGame.app/release_info.json": b"{}"})))

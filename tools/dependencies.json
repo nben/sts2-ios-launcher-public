@@ -1,13 +1,22 @@
 {
   "game": {
-    "version": "0.111.0",
+    "version": "0.115.0",
     "steam_depot": 2868842,
-    "steam_manifest": "5045320271505434676",
-    "peak_disk_bytes": 4950000000,
-    "release_info_sha256": "97c0cef5a032ff6ed0826c161f5b72778753e9645c3f6dfe9503b5c3d03a8530",
-    "pack_sha256": "b3c9f133143f98a1c329c3d2efc7d8a9feb395db46fd3965b899487bf1f4d106",
-    "textures_kept_original": [".godot/imported/orobas.png-7744e6bafdffb9ae994beeceb9e505ae.bptc.ctex"],
-    "assembly_sha256": "9cb4f1ad8c9f284aa8fec3122ffd6d780bbf543d875c817abdd12ff63fbf12b4",
+    "steam_manifest": "3243722108550002749",
+    "peak_disk_bytes": 5410000000,
+    "release_info_sha256": "9041a67ab475b4fc8ce314bb46f723fd21c2aa039677258a783695c59ad0ba89",
+    "pack_sha256": "14ca6954a88d849679167305c3cba5058f2f1474859b08abafe4fa94f3237011",
+    "pack_entries": 13626,
+    "textures_kept_original": [
+      ".godot/imported/ironclad_energy_icon.png-cf532e31e429b7e23041fd3ab27a6f2e.bptc.ctex",
+      ".godot/imported/regent_energy_icon.png-5218a37f17ba04cc0e0226acc403650f.bptc.ctex",
+      ".godot/imported/silent_energy_icon.png-aa52ed1daede024237fa8bed92d8b6e6.bptc.ctex",
+      ".godot/imported/star_icon.png-55d4d3f0924ad28460f588cf7155aa5d.bptc.ctex",
+      ".godot/imported/watcher_energy_icon.png-d78cce20ff259976fe72ddbff4342c3f.bptc.ctex",
+      ".godot/imported/score_dread.png-3e2cd146e789187265d75927aff4e05a.bptc.ctex",
+      ".godot/imported/orobas.png-7744e6bafdffb9ae994beeceb9e505ae.bptc.ctex"
+    ],
+    "assembly_sha256": "370a9fc5e3067839d4007b17d976cdb27a4f6ae9f9aa6714471c1ca5db77f76d",
     "other_assemblies_sha256": {
       "Sentry.dll": "4f1619b048d0b0f604265075bc5311f9f2e4a0ecdc09662009b7ee11d50c216c",
       "Sentry.Godot.dll": "bef522b322662f6dbf280891e23e2001483107f8bb981f1692c264928753112a",
@@ -16,6 +25,28 @@
       "SmartFormat.ZString.dll": "723e9ffdb9cec9565d9bbbdb27b4d19a9b0ba4ff006e1ab8b94022ae5c426450"
     }
   },
+  "previous_game_profiles": [
+    {
+      "version": "0.111.1",
+      "steam_depot": 2868842,
+      "steam_manifest": "3031240324680610875",
+      "peak_disk_bytes": 4930000000,
+      "release_info_sha256": "389b93f84fff6f44e2c995e9b9f3fa3e5d97c1edf0de58f956cf40b253d23c3a",
+      "pack_sha256": "0eac21c4529acce805fac903d6c6bec58f36e27416674e57efcf0dfb05c53c7e",
+      "pack_entries": 12451,
+      "textures_kept_original": [
+        ".godot/imported/orobas.png-7744e6bafdffb9ae994beeceb9e505ae.bptc.ctex"
+      ],
+      "assembly_sha256": "0dba5816282c6483d9305032acbe1a9be1e5e31b505421834ef7d1e786c19abf",
+      "other_assemblies_sha256": {
+        "Sentry.dll": "4f1619b048d0b0f604265075bc5311f9f2e4a0ecdc09662009b7ee11d50c216c",
+        "Sentry.Godot.dll": "bef522b322662f6dbf280891e23e2001483107f8bb981f1692c264928753112a",
+        "Steamworks.NET.dll": "1dac8e6e05d89dc1445cebc6e02744c64cdf063adf42f6d1bb22da287ee7d665",
+        "SmartFormat.dll": "6220cde1dafffde5c51a4e23db4bb16e8ec620ef52bac51c0ad5f48c4769f168",
+        "SmartFormat.ZString.dll": "723e9ffdb9cec9565d9bbbdb27b4d19a9b0ba4ff006e1ab8b94022ae5c426450"
+      }
+    }
+  ],
   "steamkit2": {
     "version": "3.4.0",
     "sha256": {
@@ -23,14 +54,22 @@
       "net8.0": "70bfc2635b0082c63605d7980aad758992a75cc3f14d6b4a0375e339acd9a4a1"
     }
   },
+  "harmony": {
+    "version": "2.4.2",
+    "sha256": {
+      "net10.0": "fd77b88724f4104440df0cf979a851d35eec75ea3a7e86297d04abe47c71aff6",
+      "net9.0": "a849b726e1f9248d71aabbed8114deaf79beb7acc25e8344ff92a27ad8ac87ab"
+    }
+  },
   "dotnet_sdk": "10.0.401",
   "dotnet_runtime": "9.0.10",
   "workload_set": "10.0.401",
   "python": "3.13.9",
-  "xcode": "27.1",
+  "xcode": "27.2",
   "mono": {
     "runtime_version": "10.0.12",
     "libmonosgen_sha256": "cc56d87e3ac7986d7058fa54e0ca582300eaca459274861dd080914f58a1660f",
+    "hot_reload_component_sha256": "fb767dee768348f4b85dcacf6c6eae6cec7cd059ea59952358b442c06d8d0517",
     "apple_build_targets": {
       "input_sha256": "e0f9378f58216b474ae639ac8f8383a6e7c0a38a47919c711b11066db4a10828",
       "output_sha256": "3e0e5b65c31955faa5767bab0680f41ca9bfc275e07f7eacb161b141d5ec5bb5"
@@ -39,22 +78,6 @@
       "version": "4.5.1",
       "input_sha256": "0e4897ecdfb31456a97c7d8028dfb8d7dbdc632e2f73fc9b438d7b266a139289",
       "output_sha256": "763ebdbaf2f51a32326d13b3f01117c583928036dafe371a4feb5540d9070728"
-    }
-  },
-  "builtin_mods": {
-    "QuickMatch": {
-      "version": "0.3.0",
-      "local_stand_in": ".local/quickmatch",
-      "files": {
-        "QuickMatch.dll": {
-          "url": "<quickmatch-release>/QuickMatch.dll",
-          "sha256": "66caccccb251a547d9fb0c076664fc4164dc32fc7d30bc7d3b52f6145b3bf055"
-        },
-        "QuickMatch.json": {
-          "url": "<quickmatch-release>/QuickMatch.json",
-          "sha256": "6042f9e77c6c3028f3da8c9770876d51043c6c50de87c519601a65673e24b62c"
-        }
-      }
     }
   },
   "downloads": {

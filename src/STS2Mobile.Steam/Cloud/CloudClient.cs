@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
@@ -20,12 +21,14 @@ public sealed class CloudClient : IDisposable
     // What Steam shows on a computer as where the files last came from.
     private const string MachineName = "iPhone";
     private const int Attempts = 3;
-    private static readonly TimeSpan TransferTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan TransferTimeout = TimeSpan.FromSeconds(45);
+    internal static readonly TimeSpan SingleCheckTimeout = TimeSpan.FromSeconds(15);
     private readonly ICloudCalls _calls;
     private readonly ILogger _logger;
     private readonly HttpClient _downloads;
     private readonly HttpClient _uploads;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait;
+    private readonly TimeSpan _singleCheckTimeout;
 
     public CloudClient(SteamConnection connection, ILogger logger)
         : this(new ConnectionCloudCalls(connection), SteamHttpClient.CreateForCloudDownloads(TransferTimeout),
@@ -33,83 +36,158 @@ public sealed class CloudClient : IDisposable
     { }
 
     // Internal injection allows tests to run without contacting Steam.
-    internal CloudClient(ICloudCalls calls, HttpClient downloads, HttpClient uploads, ILogger logger, Func<TimeSpan, CancellationToken, Task> wait)
+    internal CloudClient(ICloudCalls calls, HttpClient downloads, HttpClient uploads, ILogger logger,
+        Func<TimeSpan, CancellationToken, Task> wait, TimeSpan? singleCheckTimeout = null)
     {
         _calls = calls;
         _downloads = downloads;
         _uploads = uploads;
         _logger = logger;
         _wait = wait;
+        _singleCheckTimeout = singleCheckTimeout ?? SingleCheckTimeout;
     }
 
-    public async Task<IReadOnlyList<CloudFileInfo>> EnumerateAsync()
+    public async Task<IReadOnlyList<CloudFileInfo>> EnumerateAsync(CancellationToken cancellationToken = default, bool retry = true)
     {
-        var files = new List<CloudFileInfo>();
+        var byName = new Dictionary<string, CloudFileInfo>(StringComparer.Ordinal);
+        var order = new List<string>();
+        uint rawCount = 0;
         while (true)
         {
-            var page = await _calls.SendAsync<CCloud_EnumerateUserFiles_Request, CCloud_EnumerateUserFiles_Response>(
-                "EnumerateUserFiles",
-                new CCloud_EnumerateUserFiles_Request { appid = SteamApp.Id, extended_details = true, start_index = (uint)files.Count, count = PageSize })
-                .ConfigureAwait(false);
+            uint startIndex = rawCount;
+            var request = new CCloud_EnumerateUserFiles_Request { appid = SteamApp.Id, extended_details = true, start_index = startIndex, count = PageSize };
+            var page = retry
+                ? await RetryAsync(
+                    () => _calls.SendAsync<CCloud_EnumerateUserFiles_Request, CCloud_EnumerateUserFiles_Response>(
+                        "EnumerateUserFiles", request, cancellationToken).WaitAsync(cancellationToken),
+                    "Listing cloud files", cancellationToken).ConfigureAwait(false)
+                : await EnumeratePageOnceAsync(request, cancellationToken).ConfigureAwait(false);
             if (page.files is not { Count: > 0 }) break;
-            files.AddRange(page.files.Select(file => new CloudFileInfo(
-                file.filename, (long)file.file_size, DateTimeOffset.FromUnixTimeSeconds((long)file.timestamp), file.file_sha ?? "")));
-            if (page.files.Count < PageSize) break;
+            rawCount += (uint)page.files.Count;
+            foreach (var file in page.files)
+            {
+                string canonical = Canonicalize(file.filename ?? "");
+                var info = new CloudFileInfo(
+                    canonical,
+                    (long)file.file_size,
+                    DateTimeOffset.FromUnixTimeSeconds((long)file.timestamp),
+                    file.file_sha ?? "",
+                    string.Equals(canonical, file.filename, StringComparison.Ordinal) ? null : file.filename);
+                if (byName.TryGetValue(canonical, out var existing))
+                {
+                    if (info.Timestamp > existing.Timestamp)
+                    {
+                        _logger.Warn(Tag, $"Duplicate cloud entry for {canonical}; keeping newer timestamp");
+                        byName[canonical] = info;
+                    }
+                }
+                else
+                {
+                    byName[canonical] = info;
+                    order.Add(canonical);
+                }
+            }
+            if (page.total_files > 0)
+            {
+                if (rawCount >= page.total_files) break;
+            }
+            else if (page.files.Count < PageSize)
+            {
+                break;
+            }
         }
+        var files = order.Select(name => byName[name]).ToList();
         _logger.Info(Tag, $"Enumerated {files.Count} cloud files");
         return files;
     }
 
-    public async Task<byte[]> DownloadAsync(string cloudName)
+    public Task<byte[]> DownloadAsync(string cloudName) => DownloadAsync(cloudName, CancellationToken.None);
+
+    public Task<byte[]> DownloadAsync(string cloudName, CancellationToken cancellationToken)
     {
-        string name = Canonicalize(cloudName);
-        var file = await _calls.SendAsync<CCloud_ClientFileDownload_Request, CCloud_ClientFileDownload_Response>(
-            "ClientFileDownload", new CCloud_ClientFileDownload_Request { appid = SteamApp.Id, filename = name })
-            .ConfigureAwait(false);
+        string wireName = cloudName.StartsWith("user://", StringComparison.Ordinal) ? Canonicalize(cloudName) : cloudName;
+        return RetryAsync(() => DownloadOnceAsync(wireName, cancellationToken), "Download of " + Canonicalize(cloudName), cancellationToken);
+    }
+
+    private async Task<byte[]> DownloadOnceAsync(string wireName, CancellationToken cancellationToken)
+    {
+        string canonical = Canonicalize(wireName);
+        CCloud_ClientFileDownload_Response file;
+        try
+        {
+            file = await _calls.SendAsync<CCloud_ClientFileDownload_Request, CCloud_ClientFileDownload_Response>(
+                "ClientFileDownload", new CCloud_ClientFileDownload_Request { appid = SteamApp.Id, filename = wireName })
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (CloudRequestException error) when (error.Result == EResult.FileNotFound && !string.Equals(wireName, canonical, StringComparison.Ordinal))
+        {
+            file = await _calls.SendAsync<CCloud_ClientFileDownload_Request, CCloud_ClientFileDownload_Response>(
+                "ClientFileDownload", new CCloud_ClientFileDownload_Request { appid = SteamApp.Id, filename = canonical })
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (file.is_explicit_delete)
+            throw new FileNotFoundException($"Steam Cloud marked {canonical} as deleted.");
+        if (file.encrypted)
+            throw new NotSupportedException($"Steam Cloud file {canonical} is encrypted; encrypted cloud files are not supported.");
         if (file.file_size == 0 && file.raw_file_size == 0) return [];
         if (file.appid != SteamApp.Id || string.IsNullOrEmpty(file.url_host))
-            throw new InvalidOperationException("Cloud download failed for " + name);
+            throw new InvalidOperationException("Cloud download failed for " + canonical);
 
         string url = (file.use_https ? "https" : "http") + "://" + file.url_host + file.url_path;
         LogRefusal("download", url);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         foreach (var header in file.request_headers) request.Headers.TryAddWithoutValidation(header.name, header.value);
-        using var timeout = new CancellationTokenSource(TransferTimeout);
-        using var response = await _downloads.SendAsync(request, timeout.Token).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        byte[] content = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-        _logger.Info(Tag, $"Downloaded {name} ({content.Length} bytes, encrypted={file.encrypted}, file_size={file.file_size}, raw_file_size={file.raw_file_size})");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TransferTimeout);
+        byte[] content;
+        try
+        {
+            using var response = await _downloads.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            content = await response.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Downloading {canonical} timed out after {TransferTimeout.TotalSeconds:0} s.");
+        }
+        _logger.Info(Tag, $"Downloaded {canonical} ({content.Length} bytes, encrypted={file.encrypted}, file_size={file.file_size}, raw_file_size={file.raw_file_size})");
 
         // Steam stores larger files as a one-entry zip and reports both sizes.
         if (file.raw_file_size != 0 && file.raw_file_size != file.file_size && CloudCompression.IsZip(content))
         {
             int compressedLength = content.Length;
             content = CloudCompression.Decompress(content, file.raw_file_size);
-            _logger.Info(Tag, $"Unzipped {name} ({compressedLength} -> {content.Length} bytes)");
+            _logger.Info(Tag, $"Unzipped {canonical} ({compressedLength} -> {content.Length} bytes)");
         }
         return content;
     }
 
     /// <summary>Tells Steam which files a Send is about to write and remove, so a computer sees them as one change. Returns the batch id.</summary>
-    public async Task<ulong> BeginUploadBatchAsync(IReadOnlyCollection<string> uploads, IReadOnlyCollection<string> deletes)
+    public Task<ulong> BeginUploadBatchAsync(IReadOnlyCollection<string> uploads, IReadOnlyCollection<string> deletes, CancellationToken cancellationToken = default)
     {
-        var request = new CCloud_BeginAppUploadBatch_Request { appid = SteamApp.Id, machine_name = MachineName };
-        request.files_to_upload.AddRange(uploads.Select(Canonicalize));
-        request.files_to_delete.AddRange(deletes.Select(Canonicalize));
-        var batch = await _calls.SendAsync<CCloud_BeginAppUploadBatch_Request, CCloud_BeginAppUploadBatch_Response>("BeginAppUploadBatch", request)
-            .ConfigureAwait(false);
-        _logger.Info(Tag, $"Began upload batch {batch.batch_id}: {uploads.Count} to write, {deletes.Count} to remove");
-        return batch.batch_id;
+        return RetryAsync(async () =>
+        {
+            var request = new CCloud_BeginAppUploadBatch_Request { appid = SteamApp.Id, machine_name = MachineName };
+            request.files_to_upload.AddRange(uploads.Select(Canonicalize));
+            request.files_to_delete.AddRange(deletes.Select(Canonicalize));
+            var batch = await _calls.SendAsync<CCloud_BeginAppUploadBatch_Request, CCloud_BeginAppUploadBatch_Response>("BeginAppUploadBatch", request)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            _logger.Info(Tag, $"Began upload batch {batch.batch_id}: {uploads.Count} to write, {deletes.Count} to remove");
+            return batch.batch_id;
+        }, "Starting upload batch", cancellationToken);
     }
 
     /// <summary>Ends the batch <see cref="BeginUploadBatchAsync"/> began, saying whether all of it went through.</summary>
-    public async Task CompleteUploadBatchAsync(ulong batchId, bool succeeded)
-    {
-        await _calls.SendAsync<CCloud_CompleteAppUploadBatch_Request, CCloud_CompleteAppUploadBatch_Response>("CompleteAppUploadBatchBlocking",
-            new CCloud_CompleteAppUploadBatch_Request { appid = SteamApp.Id, batch_id = batchId, batch_eresult = (uint)(succeeded ? EResult.OK : EResult.Fail) })
-            .ConfigureAwait(false);
-        _logger.Info(Tag, $"Completed upload batch {batchId} (succeeded={succeeded})");
-    }
+    public Task CompleteUploadBatchAsync(ulong batchId, bool succeeded) =>
+        RetryAsync(async () =>
+        {
+            await _calls.SendAsync<CCloud_CompleteAppUploadBatch_Request, CCloud_CompleteAppUploadBatch_Response>("CompleteAppUploadBatchBlocking",
+                new CCloud_CompleteAppUploadBatch_Request { appid = SteamApp.Id, batch_id = batchId, batch_eresult = (uint)(succeeded ? EResult.OK : EResult.Fail) })
+                .ConfigureAwait(false);
+            _logger.Info(Tag, $"Completed upload batch {batchId} (succeeded={succeeded})");
+            return true;
+        }, $"Completing upload batch {batchId}", CancellationToken.None);
 
     /// <summary>
     /// Writes one file. Returns false when Steam already has exactly this file and nothing was sent. Throws when the file is not in
@@ -129,7 +207,8 @@ public sealed class CloudClient : IDisposable
         {
             var request = new CCloud_ClientDeleteFile_Request { appid = SteamApp.Id, filename = name, is_explicit_delete = true };
             if (batchId != 0) request.upload_batch_id = batchId;
-            await _calls.SendAsync<CCloud_ClientDeleteFile_Request, CCloud_ClientDeleteFile_Response>("ClientDeleteFile", request).ConfigureAwait(false);
+            await _calls.SendAsync<CCloud_ClientDeleteFile_Request, CCloud_ClientDeleteFile_Response>("ClientDeleteFile", request)
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
             _logger.Info(Tag, "Deleted " + name);
             return true;
         }, "Delete of " + name, cancellationToken);
@@ -141,18 +220,49 @@ public sealed class CloudClient : IDisposable
         _uploads.Dispose();
     }
 
-    private static string Canonicalize(string cloudName) => cloudName.Replace("user://", "").Replace('\\', '/');
+    internal static string Canonicalize(string cloudName)
+    {
+        string normalized = cloudName.Replace("user://", "", StringComparison.Ordinal).Replace('\\', '/');
+        while (normalized.StartsWith("./", StringComparison.Ordinal)) normalized = normalized[2..];
+        return normalized;
+    }
 
-    /// <summary>Steam refuses a request with TooManyPending when the player's cloud is busy; that one is worth waiting out.</summary>
+    private static bool IsTransient(Exception error) => error switch
+    {
+        NetworkPolicyException => false,
+        CloudRequestException cloud => cloud.Result is EResult.TooManyPending or EResult.Busy or EResult.ServiceUnavailable or EResult.TryAnotherCM or EResult.Timeout,
+        HttpRequestException { StatusCode: HttpStatusCode status } => status is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError,
+        HttpRequestException => true,
+        TimeoutException => true,
+        _ => false,
+    };
+
+    private async Task<CCloud_EnumerateUserFiles_Response> EnumeratePageOnceAsync(
+        CCloud_EnumerateUserFiles_Request request, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_singleCheckTimeout);
+        try
+        {
+            return await _calls.SendAsync<CCloud_EnumerateUserFiles_Request, CCloud_EnumerateUserFiles_Response>(
+                "EnumerateUserFiles", request, deadline.Token).WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Listing cloud files timed out after {_singleCheckTimeout.TotalSeconds:0} s");
+        }
+    }
+
+    /// <summary>Retries transient Steam Cloud throttling, server busy, network blips and transfer timeouts.</summary>
     private async Task<T> RetryAsync<T>(Func<Task<T>> action, string what, CancellationToken cancellationToken)
     {
         for (int attempt = 1; ; attempt++)
         {
             try { return await action().ConfigureAwait(false); }
-            catch (CloudRequestException error) when (error.Result == EResult.TooManyPending && attempt < Attempts)
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested && attempt < Attempts && IsTransient(error))
             {
                 var pause = TimeSpan.FromSeconds(2 * attempt);
-                _logger.Info(Tag, $"{what} throttled by Steam, trying again in {pause.TotalSeconds:0} s");
+                _logger.Info(Tag, $"{what} failed transiently ({error.GetType().Name}), trying again in {pause.TotalSeconds:0} s");
                 await _wait(pause, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -170,15 +280,17 @@ public sealed class CloudClient : IDisposable
             raw_file_size = (uint)content.Length,
             file_sha = sha1,
             time_stamp = (ulong)timestamp.ToUnixTimeSeconds(),
+            platforms_to_sync = uint.MaxValue,
             can_encrypt = false,
             is_shared_file = false,
         };
+        if (_calls.CellId != 0) begin.cell_id = _calls.CellId;
         if (batchId != 0) begin.upload_batch_id = batchId;
         CCloud_ClientBeginFileUpload_Response blocks;
         try
         {
             blocks = await _calls.SendAsync<CCloud_ClientBeginFileUpload_Request, CCloud_ClientBeginFileUpload_Response>("ClientBeginFileUpload", begin)
-                .ConfigureAwait(false);
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (CloudRequestException error) when (error.Result == EResult.DuplicateRequest)
         {
@@ -218,8 +330,7 @@ public sealed class CloudClient : IDisposable
 
     private async Task SendBlockAsync(string name, ClientCloudFileUploadBlockDetails block, byte[] body, CancellationToken cancellationToken)
     {
-        // Steam's HTTP method numbers (EHTTPMethod): 3 is POST, 4 is PUT. The storage hosts' signed addresses take PUT. The Android
-        // launcher reads 2 as POST and anything else as PUT; any value other than these two is refused here before a byte is sent.
+        // Steam's HTTP method numbers (EHTTPMethod): 3 is POST, 4 is PUT.
         HttpMethod method = block.http_method switch
         {
             3 => HttpMethod.Post,
@@ -233,14 +344,15 @@ public sealed class CloudClient : IDisposable
         else if (block.block_offset <= (ulong)body.Length && block.block_length <= (ulong)body.Length - block.block_offset)
             data = body.AsSpan((int)block.block_offset, (int)block.block_length).ToArray();
         else throw new InvalidDataException($"Steam asked for a part of {name} that is not there.");
-        // The host only, so the first real uploads show which storage hosts Steam uses (NETWORK.md); the path and query are signed.
+        // Log host only; path and query carry signed tokens.
         _logger.Info(Tag, $"Sending {data.Length} bytes of {name} by {method.Method} to {(Uri.TryCreate(url, UriKind.Absolute, out Uri? to) ? to.IdnHost : "an invalid address")}");
 
         using var request = new HttpRequestMessage(method, url) { Content = new ByteArrayContent(data) };
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        // Do not inject a default Content-Type: presigned storage URLs may sign an empty Content-Type,
+        // and adding an unexpected header can cause HTTP 403 SignatureDoesNotMatch.
+        request.Content.Headers.ContentType = null;
         foreach (var header in block.request_headers)
         {
-            // A header such as Content-Type belongs to the body; the length is always the body's own.
             if (request.Headers.TryAddWithoutValidation(header.name, header.value) ||
                 header.name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
             request.Content.Headers.Remove(header.name);
@@ -248,8 +360,15 @@ public sealed class CloudClient : IDisposable
         }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TransferTimeout);
-        using var response = await _uploads.SendAsync(request, timeout.Token).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        try
+        {
+            using var response = await _uploads.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Uploading {name} timed out after {TransferTimeout.TotalSeconds:0} s.");
+        }
     }
 
     /// <summary>

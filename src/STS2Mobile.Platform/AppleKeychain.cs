@@ -8,7 +8,13 @@ public sealed unsafe partial class AppleKeychain
     private const string Security = "/System/Library/Frameworks/Security.framework/Security";
     private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     private const uint CFStringEncodingUtf8 = 0x08000100;
+    private const int ErrSecParam = -50;
+    private const int ErrSecNotAvailable = -25291;
+    private const int ErrSecAuthFailed = -25293;
+    private const int ErrSecDuplicateItem = -25299;
     private const int ErrSecItemNotFound = -25300;
+    private const int ErrSecDecode = -26275;
+    private const nuint SecAccessControlUserPresence = 1;
     private readonly string _service;
     private static readonly nint SecurityHandle = NativeLibrary.Load(Security);
     private static readonly nint CoreHandle = NativeLibrary.Load(CoreFoundation);
@@ -85,6 +91,93 @@ public sealed unsafe partial class AppleKeychain
         finally { if (value != 0) CFRelease(value); if (attributes != 0) CFRelease(attributes); CFRelease(query); }
     }
 
+    internal static bool IsPasscodeUnavailable(int status) =>
+        status is ErrSecAuthFailed or ErrSecNotAvailable or ErrSecParam or ErrSecDecode;
+
+    /// <summary>
+    /// Stores a new item in place of any old one at <paramref name="account"/>, adding before deleting so a Keychain error other
+    /// than a duplicate leaves the existing item intact. With <paramref name="askOwner"/>, reading it back asks for Face ID,
+    /// Touch ID or the passcode. When <paramref name="askOwner"/> is true and <paramref name="allowUnlockedFallback"/>
+    /// is false, returns false without writing or deleting if the device has no passcode. Otherwise throws on Keychain failure and sets
+    /// <paramref name="locked"/> to whether reading the item back asks the owner.
+    /// </summary>
+    public bool TryReplace(string account, byte[] bytes, bool askOwner, bool allowUnlockedFallback, out bool locked)
+    {
+        nint value = 0;
+        try
+        {
+            fixed (byte* pointer = bytes) value = CFDataCreate(0, pointer, bytes.Length);
+            return TryReplaceCore(
+                account,
+                askOwner,
+                allowUnlockedFallback,
+                (name, requireOwner) => Add(name, value, requireOwner),
+                Delete,
+                out locked);
+        }
+        finally { if (value != 0) CFRelease(value); }
+    }
+
+    internal static bool TryReplaceCore(
+        string account,
+        bool askOwner,
+        bool allowUnlockedFallback,
+        Func<string, bool, int> add,
+        Action<string> delete,
+        out bool locked)
+    {
+        if (askOwner)
+        {
+            int lockedStatus = AddOrReplace(account, askOwner: true, add, delete);
+            if (lockedStatus == 0)
+            {
+                locked = true;
+                return true;
+            }
+            if (!IsPasscodeUnavailable(lockedStatus))
+                throw new InvalidOperationException("Keychain write failed with status " + lockedStatus);
+            if (!allowUnlockedFallback)
+            {
+                locked = false;
+                return false;
+            }
+        }
+        int status = AddOrReplace(account, askOwner: false, add, delete);
+        if (status != 0) throw new InvalidOperationException("Keychain write failed with status " + status);
+        locked = false;
+        return true;
+    }
+
+    private static int AddOrReplace(string account, bool askOwner, Func<string, bool, int> add, Action<string> delete)
+    {
+        int status = add(account, askOwner);
+        if (status == ErrSecDuplicateItem)
+        {
+            delete(account);
+            status = add(account, askOwner);
+        }
+        return status;
+    }
+
+    private int Add(string account, nint value, bool askOwner)
+    {
+        nint query = Query(account), control = 0, error = 0;
+        try
+        {
+            CFDictionarySetValue(query, Constant("kSecValueData"), value);
+            if (askOwner)
+            {
+                // The passcode class makes the add fail on a device without a passcode, where the caller then stores it unprotected.
+                control = SecAccessControlCreateWithFlags(0, Constant("kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly"), SecAccessControlUserPresence, out error);
+                if (control == 0) return ErrSecParam;
+                CFDictionarySetValue(query, Constant("kSecAttrAccessControl"), control);
+            }
+            else CFDictionarySetValue(query, Constant("kSecAttrAccessible"), Constant("kSecAttrAccessibleWhenUnlockedThisDeviceOnly"));
+            return SecItemAdd(query, 0);
+        }
+        finally { if (control != 0) CFRelease(control); if (error != 0) CFRelease(error); CFRelease(query); }
+    }
+
     public void Delete(string account)
     {
         nint query = Query(account);
@@ -107,4 +200,5 @@ public sealed unsafe partial class AppleKeychain
     [LibraryImport(Security)] private static partial int SecItemAdd(nint query, nint result);
     [LibraryImport(Security)] private static partial int SecItemUpdate(nint query, nint attributes);
     [LibraryImport(Security)] private static partial int SecItemDelete(nint query);
+    [LibraryImport(Security)] private static partial nint SecAccessControlCreateWithFlags(nint allocator, nint protection, nuint flags, out nint error);
 }

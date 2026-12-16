@@ -10,7 +10,7 @@ public sealed class WeaveException(string message) : Exception(message);
 /// <summary>One prefix or postfix woven into a game method.</summary>
 public sealed record WovenPatch(string Target, string Kind, string Patch);
 
-/// <summary>What weaving one mod did, for the staging profile.</summary>
+/// <summary>What weaving one mod did, for the patch report and the mod catalog.</summary>
 public sealed record WeaveReport(string ModId, IReadOnlyList<WovenPatch> Patches, IReadOnlyList<string> SteamworksCalls);
 
 /// <summary>
@@ -54,7 +54,7 @@ public sealed class Weaver
         _gameTypes = CecilWalk.Flatten(game.MainModule.Types).ToDictionary(t => t.FullName, StringComparer.Ordinal);
     }
 
-    /// <summary>Weaves one mod. The returned assembly is the mod copy to compile into the app.</summary>
+    /// <summary>Weaves one mod. The returned assembly is the mod copy written beside the prepared game.</summary>
     public (AssemblyDefinition Mod, WeaveReport Report) Weave(string id, AssemblyDefinition mod, string sourceSha256)
     {
         var module = mod.MainModule;
@@ -110,6 +110,13 @@ public sealed class Weaver
     /// <summary>Refuses code that could reach the network or load other code; reports Steamworks use.</summary>
     private static List<string> Audit(string id, ModuleDefinition module)
     {
+        foreach (var assembly in module.AssemblyReferences)
+        {
+            if ((assembly.Name.StartsWith("STS2Mobile.", StringComparison.OrdinalIgnoreCase)
+                    && !assembly.Name.Equals("STS2Mobile.ModApi", StringComparison.OrdinalIgnoreCase))
+                || assembly.Name.Equals("SteamKit2", StringComparison.OrdinalIgnoreCase))
+                throw new WeaveException($"{id}: {assembly.Name} is private to the app. Use STS2Mobile.ModApi for multiplayer.");
+        }
         var steamworks = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var type in CecilWalk.Flatten(module.Types))
             foreach (var method in type.Methods)

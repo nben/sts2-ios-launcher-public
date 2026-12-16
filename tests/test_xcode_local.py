@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 import prepare_full_game_xcode as xcode
+import xcode_local
 from xcode_local import PHASE_ID, capture, configure_project, local_settings
 
 PROJECT = (
@@ -25,6 +26,9 @@ PRODUCT_NAME = FullGame;
     * 2
 )
 
+NAMED_PROJECT = PROJECT.replace(
+    "PRODUCT_NAME = FullGame;\n", 'INFOPLIST_KEY_CFBundleDisplayName = "STS2 Mobile";\nPRODUCT_NAME = FullGame;\n'
+)
 
 # The shape of the project Godot's iOS export writes, cut down to what the preparation reads.
 EXPORTED_PROJECT = """// !$*UTF8*$!
@@ -76,14 +80,15 @@ EXPORTED_PROJECT = """// !$*UTF8*$!
 """ * 2 + "}\n"  # noqa: E501
 
 
-def rgba_png(size: int) -> bytes:
+def png(size: int, pixel: bytes = b"\x10\x20\x30\x80") -> bytes:
     def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
 
-    rows = b"".join(b"\x00" + b"\x10\x20\x30\x80" * size for _ in range(size))
+    color = 6 if len(pixel) == 4 else 2
+    rows = b"".join(b"\x00" + pixel * size for _ in range(size))
     return (
         b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, color, 0, 0, 0))
         + chunk(b"IDAT", zlib.compress(rows))
         + chunk(b"IEND", b"")
     )
@@ -119,18 +124,35 @@ class LocalSigningTests(unittest.TestCase):
     def test_setting_injection_is_refused(self):
         with self.assertRaises(ValueError):
             configure_project(PROJECT, {"bundle": "org.example.bad; OTHER=1", "team": ""})
+        with self.assertRaises(ValueError):
+            configure_project(NAMED_PROJECT, {"bundle": "org.example.a", "team": "", "name": 'X"; OTHER=1'})
+
+    def test_a_second_copy_has_its_own_name_in_both_configurations(self):
+        text = configure_project(NAMED_PROJECT, {"bundle": "org.example.ux", "team": "", "name": "STS2 UX"})
+        self.assertEqual(text.count('INFOPLIST_KEY_CFBundleDisplayName = "STS2 UX";'), 2)
+        self.assertNotIn("STS2 Mobile", text)
+        self.assertEqual(configure_project(NAMED_PROJECT, {"bundle": "org.example.a", "team": ""}).count("STS2 Mobile"), 2)
+
+    def test_regeneration_keeps_the_local_name_and_icon(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "signing.json"
+        settings = {"bundle": "org.example.ux", "team": "", "name": "STS2 UX", "icon": ".local/ux.png"}
+        path.write_text(json.dumps(settings))
+        capture(configure_project(NAMED_PROJECT, settings), path)
+        self.assertEqual(json.loads(path.read_text()), settings)
 
 
 class PrepareFlowTests(unittest.TestCase):
     """The whole Xcode preparation on an exported project, as scripts/export-host.sh runs it."""
 
-    def prepare(self, root: Path) -> str:
+    def prepare(self, root: Path, settings: dict | None = None) -> str:
         export, host = root / "export", root / "host"
         (export / "FullGame.xcodeproj").mkdir(parents=True)
         (export / "FullGame.xcodeproj/project.pbxproj").write_text(EXPORTED_PROJECT)
         icons = export / "FullGame/Images.xcassets/AppIcon.appiconset"
         icons.mkdir(parents=True)
-        (icons / "Icon-1024.png").write_bytes(rgba_png(4))
+        (icons / "Icon-1024.png").write_bytes(png(4))
         (export / "FullGame/dummy.cpp").write_text("// engine unit\n")
         (export / "FullGame/FullGame-Info.plist").write_bytes(
             plistlib.dumps({"CFBundleIdentifier": "$(PRODUCT_BUNDLE_IDENTIFIER)", "NSCameraUsageDescription": "x"})
@@ -138,11 +160,12 @@ class PrepareFlowTests(unittest.TestCase):
         (host / "native").mkdir(parents=True)
         for name in (*xcode.NATIVE_SOURCES, *xcode.NATIVE_UNITS):
             (host / "native" / name).write_text(f"// {name}\n")
-        settings = {"bundle": "org.example.fork", "team": ""}
+        settings = settings or {"bundle": "org.example.fork", "team": ""}
         with (
+            mock.patch.object(xcode, "ROOT", root),
+            mock.patch.object(xcode_local, "ROOT", root),
             mock.patch.object(xcode, "EXPORT", export),
             mock.patch.object(xcode, "HOST", host),
-            mock.patch.object(xcode, "VOICE_MOD", root / "QuickMatch.dll"),
             mock.patch.object(xcode, "local_settings", return_value=settings),
             mock.patch("builtins.print"),
         ):
@@ -162,8 +185,39 @@ class PrepareFlowTests(unittest.TestCase):
         for name, (file_id, build_id, _) in xcode.NATIVE_UNITS.items():
             self.assertIn(f"{build_id} /* {name} in Sources */,", sources)
             self.assertIn(f"{file_id} /* {name} */ = {{isa = PBXFileReference;", text)
-        self.assertIn("voice_audio.mm in Sources */,", sources)
         self.assertEqual(text.count(f"{PHASE_ID} "), 2)
+
+    def test_a_local_icon_replaces_the_projects_icon(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        icon = root / ".local/ux.png"
+        icon.parent.mkdir()
+        icon.write_bytes(png(1024, b"\x01\x02\x03"))
+        self.prepare(root, {"bundle": "org.example.ux", "team": "", "icon": ".local/ux.png"})
+        icons = root / "export/FullGame/Images.xcassets/AppIcon.appiconset"
+        self.assertEqual((icons / xcode.APP_ICON).read_bytes(), icon.read_bytes())
+        self.assertEqual(sorted(path.name for path in icons.glob("*.png")), [xcode.APP_ICON])
+
+    def test_a_local_icon_of_the_wrong_size_is_refused(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "small.png").write_bytes(png(4))
+        with self.assertRaisesRegex(ValueError, "1024 x 1024"):
+            self.prepare(root, {"bundle": "org.example.ux", "team": "", "icon": "small.png"})
+
+    def test_a_local_icon_outside_the_repository_is_refused(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        (root / "outside.png").write_bytes(png(1024))
+        for index, icon in enumerate((str(root / "outside.png"), "../outside.png", "linked.png")):
+            repository = root / f"repository-{index}"
+            repository.mkdir()
+            (repository / "linked.png").symlink_to(root / "outside.png")
+            with self.subTest(icon=icon), self.assertRaisesRegex(ValueError, "inside the repository"):
+                self.prepare(repository, {"bundle": "org.example.ux", "team": "", "icon": icon})
 
     def test_the_phase_id_is_used_by_nothing_else(self):
         ids = {identifier for pair in xcode.NATIVE_UNITS.values() for identifier in pair[:2]}

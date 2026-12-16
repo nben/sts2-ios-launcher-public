@@ -1,11 +1,10 @@
 """The source edits and binary patches of the Mono library, and the Mach-O reading they and the check share.
 
-Everything here works on text and bytes, so tests can use small fixtures. Each workaround is a pinned,
-hash-guarded step here.
+Everything here works on text and bytes, so tests can use small fixtures. BUILDING.md lists each workaround.
 
 The binary patches are guarded by the pinned libmonosgen-2.0.a, the source of the code they change, and by the exact
-address and encoding of each site. The hash of the linked library itself cannot be the guard: the library embeds
-absolute build paths (the assemblies' PDB paths), so it differs from one checkout to another.
+address and encoding of each site. The hash of the linked library itself cannot be the guard: Mono's AOT compiler embeds
+per-build module identifiers, so it differs from one build to another.
 """
 
 from __future__ import annotations
@@ -17,6 +16,7 @@ from bisect import bisect_right
 from pathlib import Path
 
 from godot_pack import read_settings, write_settings
+from pinvoke_table import NETWORK_WRAPPERS
 
 CLASS_INIT = "_mono_runtime_class_init_full"
 CLASS_INIT_SHIM = "_sts2_invoke_class_init"
@@ -34,6 +34,52 @@ KEY_FROM_ID_SITE = 0x54
 KEY_FROM_ID_ORIGINAL = 0x9A8003F7  # csel x23, xzr, x0, eq: passes NULL to strcmp for a name without a dot
 KEY_FROM_ID_PATCHED = 0x9A800297  # csel x23, x20, x0, eq: x20 is the id, so the extension check is false
 CLASS_INIT_SITES = {"_mono_jit_runtime_invoke": (0x14C, 0x814), "_mono_interp_transform_method": (0xE8,)}
+# Offsets inside the functions of libmono-component-hot_reload-static.a at its pinned hash: each reads the generation of
+# updates the calling thread may see.
+THREAD_KEY_READ = "_pthread_getspecific"
+HOT_RELOAD_GENERATION_SHIM = "_sts2_hot_reload_generation"
+HOT_RELOAD_GENERATION_SITES = {
+    "_hot_reload_get_thread_generation": 0x10,
+    "_hot_reload_effective_table_slow": 0x88,
+    "_hot_reload_table_bounds_check": 0x58,
+    "_hot_reload_delta_heap_lookup": 0x94,
+    "_hot_reload_table_num_rows_slow": 0x50,
+    "_hot_reload_metadata_linear_search": 0x7C,
+    "_get_method_update_rva": 0x30,
+}
+# In libmonosgen-2.0.a at its pinned hash, called only by the reflection object cache: loads the hot reload component's
+# table and jumps to its get_thread_generation. The adrp's page offset depends on the link, so it is checked by its mask.
+REFLECTION_GENERATION = "_mono_metadata_update_get_thread_generation"
+REFLECTION_GENERATION_ORIGINAL = (
+    (0x9F00001F, 0x90000008),  # adrp x8, page
+    (0xFFC003FF, 0x91000108),  # add x8, x8, #offset
+    (0xFFFFFFFF, 0xF9400108),  # ldr x8, [x8]
+    (0xFFFFFFFF, 0xF9401900),  # ldr x0, [x8, #0x30]
+    (0xFFFFFFFF, 0xD61F0000),  # br x0
+)
+RETURN_ZERO = (0x52800000, 0xD65F03C0)  # mov w0, #0; ret
+# Offsets inside the functions of libmono-component-hot_reload-static.a at its pinned hash: each asks whether an assembly
+# may take updates. They are the only calls to it in the library.
+UPDATABLE_CHECK = "_mono_assembly_is_jit_optimizer_disabled"
+UPDATABLE_SHIM = "_sts2_assembly_takes_updates"
+UPDATABLE_SITES = {"_hot_reload_apply_changes": (0xD4,), "_hot_reload_no_inline": (0xC0, 0xD4)}
+# Offsets inside the functions of libmonosgen-2.0.a at its pinned hash: the interpreter's access checks of a call or ldftn
+# and of a field, its only calls to them.
+METHOD_ACCESS_CHECK = "_mono_method_can_access_method"
+METHOD_ACCESS_SHIM = "_sts2_can_access_method"
+METHOD_ACCESS_SITES = {"_interp_transform_call": (0xA74,), "_generate_code": (0x324C,)}
+FIELD_ACCESS_CHECK = "_mono_method_can_access_field"
+FIELD_ACCESS_SHIM = "_sts2_can_access_field"
+FIELD_ACCESS_SITES = {"_interp_field_from_token": (0x60,)}
+
+# The AOT stubs of .NET's name lookup and connects, one call each, go to network_check.c instead of libSystem.Native.
+NETWORK_CALLS = {
+    source: {f"_{function}": f"_{NETWORK_WRAPPERS[function]}" for function in functions}
+    for source, functions in (
+        ("System.Net.NameResolution.dll.s", ("SystemNative_GetHostEntryForName",)),
+        ("System.Net.Sockets.dll.s", ("SystemNative_Connect", "SystemNative_Connectx", "SystemNative_SendMessage")),
+    )
+}
 
 AOT_ONLY_CALL = "mono_jit_set_aot_only (true);"
 INTERP_MODE_CALL = "mono_jit_set_aot_mode (MONO_AOT_MODE_INTERP);"
@@ -41,6 +87,8 @@ RUNTIME_READY = "preload_assemblies_with_exported_symbols ();"
 FINALIZER_THREAD_CALL = "extern void mono_gc_init_finalizer_thread (void);\n    mono_gc_init_finalizer_thread ();"
 BUNDLED_RESOURCE = re.compile(r"^(uint8_t bundled_resource_[A-Za-z0-9_]+_data\[\])( __attribute__\(\(aligned\(16\)\)\))? =", re.M)
 LINK_ANCHOR = "-Wl,-headerpad_max_install_names"
+HOT_RELOAD_STUB = "libmono-component-hot_reload-stub-static.a"
+HOT_RELOAD_COMPONENT = "libmono-component-hot_reload-static.a"
 
 LC_SEGMENT_64 = 0x19
 MH_MAGIC_64 = 0xFEEDFACF
@@ -68,6 +116,19 @@ def edit_autoinit(text: str) -> str:
     if text.count(RUNTIME_READY) != 1:
         raise MonoBuildError(f"autoinit.c does not have exactly one call of: {RUNTIME_READY}")
     return text.replace(RUNTIME_READY, f"{FINALIZER_THREAD_CALL}\n\n    {RUNTIME_READY}")
+
+
+def wrap_network_calls(text: str, name: str) -> str:
+    """Point an AOT source's one call of each network function at its wrapper, refusing any other reference to it. Accepts an
+    already edited file (a repeated relink)."""
+    for original, wrapper in NETWORK_CALLS[name].items():
+        call = re.compile(rf"^(\s*bl\s+){re.escape(original)}$", re.M)
+        if len(call.findall(text)) + len(re.findall(rf"^\s*bl\s+{re.escape(wrapper)}$", text, re.M)) != 1:
+            raise MonoBuildError(f"{name} does not have exactly one call of {original} or {wrapper}.")
+        text = call.sub(rf"\g<1>{wrapper}", text)
+        if re.search(rf"{re.escape(original)}\b", text):
+            raise MonoBuildError(f"{name} refers to {original} other than by its one call.")
+    return text
 
 
 def align_bundled_resource(text: str, name: str = "bundled resource") -> str:
@@ -127,12 +188,24 @@ def add_link_sources(link: str, sources: list[Path]) -> str:
     return link.replace(LINK_ANCHOR, f"{LINK_ANCHOR} {quoted}", 1)
 
 
+def link_hot_reload(link: str) -> str:
+    """Link Mono's hot reload component in place of its stub. Mods redirect game methods with hot reload updates;
+    the component does nothing unless DOTNET_MODIFIABLE_ASSEMBLIES is set."""
+    tokens = shlex.split(link)
+    stubs = [i for i, token in enumerate(tokens) if Path(token).name == HOT_RELOAD_STUB]
+    if len(stubs) != 1:
+        raise MonoBuildError(f"The link command does not name {HOT_RELOAD_STUB} exactly once.")
+    stub = Path(tokens[stubs[0]])
+    tokens[stubs[0]] = str(stub.with_name(HOT_RELOAD_COMPONENT))
+    return shlex.join(tokens)
+
+
 def linked_archives(link: str) -> list[Path]:
     return [Path(token) for token in shlex.split(link) if token.endswith(".a")]
 
 
-# The link's sources compile one by one, in parallel: the one clang call compiled 2.7 GB of AOT assembly and 210 MB of embedded
-# assemblies in series. The objects keep the sources' places, so the link sees the same inputs and makes the same library.
+# The link's sources compile one by one, in parallel: compiling them in one clang call would build 2.7 GB of AOT assembly and
+# 210 MB of embedded assemblies in series. The objects keep the sources' places, so the link sees the same inputs and makes the same library.
 
 SOURCE_SUFFIXES = (".c", ".m", ".s")
 COMPILE_FLAGS_WITH_VALUE = ("-D", "-I", "-isysroot", "-arch")
@@ -299,17 +372,60 @@ def encode_bl(address: int, target: int) -> int:
     return 0x94000000 | (delta & 0x3FFFFFF)
 
 
+def patch_hot_reload_generation(data: bytearray, symbols: Symbols) -> list[int]:
+    """Every thread sees the latest published hot reload update (hot_reload_generation.c)."""
+    shim = symbols.function(HOT_RELOAD_GENERATION_SHIM)[0]
+    patched = []
+    for function, offset in HOT_RELOAD_GENERATION_SITES.items():
+        start, end = symbols.function(function)
+        found = tuple(address - start for address, target in branch_calls(data, start, end) if symbols.target_name(target) == THREAD_KEY_READ)
+        if found != (offset,):
+            raise MonoBuildError(f"Expected one thread generation read in {function} at {offset:#x}, found {found}.")
+        struct.pack_into("<I", data, start + offset, encode_bl(start + offset, shim))
+        patched.append(start + offset)
+    return patched
+
+
+def patch_reflection_generation(data: bytearray, symbols: Symbols) -> int:
+    """Reflection objects outlive hot reload updates. Mono 10.0.12 drops a cached MethodInfo once a newer update is
+    published, so a delegate made before a mod's patch no longer equals one made after for the same method (Delegate.Equals
+    compares Method), and the game's signal Disconnect and event -= fail. The updates here replace method bodies and add
+    an unused call-site signature only, which leaves every reflection object as it was."""
+    start, end = symbols.function(REFLECTION_GENERATION)
+    words = struct.unpack_from(f"<{len(REFLECTION_GENERATION_ORIGINAL)}I", data, start)
+    if end - start != 4 * len(words) or any(word & mask != value for word, (mask, value) in zip(words, REFLECTION_GENERATION_ORIGINAL)):
+        raise MonoBuildError(f"Unexpected code in {REFLECTION_GENERATION}.")
+    struct.pack_into(f"<{len(RETURN_ZERO)}I", data, start, *RETURN_ZERO)
+    return start
+
+
+def patch_calls(data: bytearray, symbols: Symbols, callee: str, shim: str, sites: dict[str, tuple[int, ...]]) -> list[int]:
+    """Point the calls to callee at exactly these offsets at shim instead, refusing any other shape."""
+    original, replacement = symbols.function(callee)[0], symbols.function(shim)[0]
+    patched = []
+    for function, offsets in sites.items():
+        start, end = symbols.function(function)
+        found = tuple(address - start for address, target in branch_calls(data, start, end) if target == original)
+        if found != offsets:
+            raise MonoBuildError(f"Expected calls to {callee} in {function} at {offsets}, found {found}.")
+        for offset in offsets:
+            struct.pack_into("<I", data, start + offset, encode_bl(start + offset, replacement))
+            patched.append(start + offset)
+    return patched
+
+
+def patch_updatable_assembly(data: bytearray, symbols: Symbols) -> list[int]:
+    """An assembly loaded from the app's data folder takes hot reload updates with its file unchanged (updatable_assembly.c)."""
+    return patch_calls(data, symbols, UPDATABLE_CHECK, UPDATABLE_SHIM, UPDATABLE_SITES)
+
+
+def patch_access_checks(data: bytearray, symbols: Symbols) -> list[int]:
+    """IgnoresAccessChecksTo covers protected members too, as on CoreCLR (access_checks.c)."""
+    return (patch_calls(data, symbols, METHOD_ACCESS_CHECK, METHOD_ACCESS_SHIM, METHOD_ACCESS_SITES)
+            + patch_calls(data, symbols, FIELD_ACCESS_CHECK, FIELD_ACCESS_SHIM, FIELD_ACCESS_SITES))
+
+
 def patch_class_init(data: bytearray, symbols: Symbols) -> list[int]:
     """Workaround 6. Point Mono's eager class-init calls at the shim in invoke_class_init.c. The interpreter's static
     field opcodes still initialize a class lazily."""
-    init, shim = symbols.function(CLASS_INIT)[0], symbols.function(CLASS_INIT_SHIM)[0]
-    patched = []
-    for function, offsets in CLASS_INIT_SITES.items():
-        start, end = symbols.function(function)
-        found = tuple(address - start for address, target in branch_calls(data, start, end) if target == init)
-        if found != offsets:
-            raise MonoBuildError(f"Expected class-init calls in {function} at {offsets}, found {found}.")
-        for offset in offsets:
-            struct.pack_into("<I", data, start + offset, encode_bl(start + offset, shim))
-            patched.append(start + offset)
-    return patched
+    return patch_calls(data, symbols, CLASS_INIT, CLASS_INIT_SHIM, CLASS_INIT_SITES)

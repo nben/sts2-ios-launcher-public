@@ -83,16 +83,19 @@ static void InventoryRoots(AssemblyDefinition assembly, string hash, string outp
         if (!contracts.ContainsKey(name)) throw new InvalidOperationException("Required Steam contract missing: " + name);
         roots.Add(name);
     }
-    // Lobby chat, which SteamKit2 has contracts for but no handler: the app's own handler sends and reads it (src/STS2Mobile.Steam/Lobby).
-    foreach (string name in new[] { "SteamKit2.Internal.CMsgClientMMSSendLobbyChatMsg", "SteamKit2.Internal.CMsgClientMMSLobbyChatMsg" })
+    // Contracts SteamKit2 has no handler for, which the app's own code sends and reads: lobby chat (src/STS2Mobile.Steam/Lobby) and the
+    // Player service's account names for a Workshop item's author (SteamConnection.GetPersonaNamesAsync).
+    foreach (string name in new[] { "SteamKit2.Internal.CMsgClientMMSSendLobbyChatMsg", "SteamKit2.Internal.CMsgClientMMSLobbyChatMsg",
+        "SteamKit2.Internal.CPlayer_GetPlayerLinkDetails_Request", "SteamKit2.Internal.CPlayer_GetPlayerLinkDetails_Response" })
     {
-        if (!contracts.ContainsKey(name)) throw new InvalidOperationException("Lobby chat contract missing: " + name);
+        if (!contracts.ContainsKey(name)) throw new InvalidOperationException("Steam contract the app sends itself missing: " + name);
         roots.Add(name);
     }
     var calls = new List<object>();
     string[] supportedCallers = ["SteamKit2.SteamUser", "SteamKit2.SteamApps", "SteamKit2.SteamContent", "SteamKit2.SteamFriends", "SteamKit2.SteamClient", "SteamKit2.SteamMatchmaking",
         "SteamKit2.Internal.CMClient", "SteamKit2.Internal.MsgHdrProtoBuf", "SteamKit2.DepotManifest", "SteamKit2.Authentication.",
-        "SteamKit2.Internal.Authentication", "SteamKit2.Internal.Cloud", "SteamKit2.Internal.ContentServerDirectory", "SteamKit2.Discovery.BasicServerListProto"];
+        "SteamKit2.Internal.Authentication", "SteamKit2.Internal.Cloud", "SteamKit2.Internal.ContentServerDirectory", "SteamKit2.Internal.PublishedFile",
+        "SteamKit2.Discovery.BasicServerListProto"];
     void Visit(TypeReference type)
     {
         if (contracts.ContainsKey(type.FullName)) roots.Add(type.FullName);

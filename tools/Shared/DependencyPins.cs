@@ -6,10 +6,11 @@ public static class DependencyPins
 {
     private static readonly JsonNode Root = Load();
 
-    public static string GameAssemblySha256 => Root["game"]!["assembly_sha256"]!.GetValue<string>();
-
     public static IReadOnlySet<string> SteamKit2Sha256 =>
         Root["steamkit2"]!["sha256"]!.AsObject().Select(pin => pin.Value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
+
+    public static IReadOnlySet<string> HarmonySha256 =>
+        Root["harmony"]!["sha256"]!.AsObject().Select(pin => pin.Value!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
 
     private static JsonNode Load()
     {

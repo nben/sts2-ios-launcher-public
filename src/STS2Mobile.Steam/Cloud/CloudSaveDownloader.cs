@@ -13,23 +13,28 @@ public sealed class CloudSaveDownloader
     // Each file is one Steam request (the connection sends those one at a time) and one storage
     // download; a few in flight let the downloads overlap without queuing hundreds of requests.
     private const int InFlight = 4;
-    private readonly Func<CancellationToken, Task<IReadOnlyList<CloudFileInfo>>> _list;
+    private readonly Func<CancellationToken, bool, Task<IReadOnlyList<CloudFileInfo>>> _list;
     private readonly Func<string, CancellationToken, Task<byte[]>> _download;
 
     public CloudSaveDownloader(CloudClient cloud)
-        : this(cancellationToken => cloud.EnumerateAsync().WaitAsync(cancellationToken),
-               (name, cancellationToken) => cloud.DownloadAsync(name).WaitAsync(cancellationToken))
+        : this((cancellationToken, retry) => cloud.EnumerateAsync(cancellationToken, retry),
+               (name, cancellationToken) => cloud.DownloadAsync(name, cancellationToken))
     { }
 
     // Internal injection allows tests to run without contacting Steam.
     internal CloudSaveDownloader(Func<CancellationToken, Task<IReadOnlyList<CloudFileInfo>>> list,
+        Func<string, CancellationToken, Task<byte[]>> download)
+        : this((cancellationToken, _) => list(cancellationToken), download)
+    { }
+
+    internal CloudSaveDownloader(Func<CancellationToken, bool, Task<IReadOnlyList<CloudFileInfo>>> list,
         Func<string, CancellationToken, Task<byte[]>> download)
     {
         _list = list;
         _download = download;
     }
 
-    public Task<IReadOnlyList<CloudFileInfo>> ListAsync(CancellationToken cancellationToken) => _list(cancellationToken);
+    public Task<IReadOnlyList<CloudFileInfo>> ListAsync(CancellationToken cancellationToken, bool retry = true) => _list(cancellationToken, retry);
 
     /// <summary>Downloads <paramref name="files"/> in their order, reporting the number finished after each file.</summary>
     public async Task<IReadOnlyList<DownloadedCloudFile>> DownloadAsync(IReadOnlyList<CloudFileInfo> files,
@@ -47,10 +52,11 @@ public sealed class CloudSaveDownloader
                 // A slot freed by a failing download can reach a waiter before its cancellation does;
                 // without this check every remaining file would still be requested from Steam.
                 failed.Token.ThrowIfCancellationRequested();
-                byte[] content = await _download(file.Name, failed.Token).ConfigureAwait(false);
+                byte[] content = await _download(file.WireName, failed.Token).ConfigureAwait(false);
                 string sha1 = Convert.ToHexStringLower(SHA1.HashData(content));
-                if (content.LongLength != file.Size || !sha1.Equals(file.Sha1Hex, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("A downloaded cloud file does not match what Steam Cloud lists for it.");
+                bool emptyHashOk = file.Size == 0 && content.Length == 0 && string.IsNullOrEmpty(file.Sha1Hex);
+                if (content.LongLength != file.Size || (!emptyHashOk && !sha1.Equals(file.Sha1Hex, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidDataException($"Downloaded cloud file '{file.Name}' does not match what Steam Cloud lists for it.");
                 results[index] = new DownloadedCloudFile(file.Name, content, sha1, file.Timestamp);
             }
             catch

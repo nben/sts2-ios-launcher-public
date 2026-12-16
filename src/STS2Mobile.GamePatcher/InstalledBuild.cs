@@ -13,7 +13,8 @@ public sealed record PatchOutcome(string Name, bool Required, bool Applied, stri
 
 /// <summary>
 /// Which build of the game is in the folder: <c>Documents/game/installed.json</c>, written when a download finishes and updated by
-/// preparation with how the patches went. An install from before the file existed is recognised by its <c>release_info.json</c>.
+/// preparation with how the patches went. A folder with no readable <c>installed.json</c> (such as one the simulator tool copies in)
+/// is recognised by its <c>release_info.json</c>.
 /// </summary>
 /// <param name="Branch">Steam's branch it came from (<see cref="NormalBranch"/> or <see cref="BetaBranch"/>), or empty if not known.</param>
 /// <param name="Manifest">The depot manifest it came from; 0 if not known.</param>
@@ -24,7 +25,7 @@ public sealed record PatchOutcome(string Name, bool Required, bool Applied, stri
 public sealed record InstalledBuild(string Branch, ulong Manifest, uint Build, string Version, bool Tested, IReadOnlyList<PatchOutcome>? Patches = null)
 {
     public const string FileName = "installed.json";
-    /// <summary>Steam's branches, as the app names them to the player: Stable and Beta (as the Android launcher does).</summary>
+    /// <summary>Steam's branches, as the app names them to the player: Stable and Beta.</summary>
     public const string NormalBranch = "public";
     public const string BetaBranch = "public-beta";
 
@@ -41,7 +42,7 @@ public sealed record InstalledBuild(string Branch, ulong Manifest, uint Build, s
         _ => "",
     };
 
-    /// <summary>The record in the folder, or one made from its <c>release_info.json</c> for an older install, or null with neither.</summary>
+    /// <summary>The record in the folder, or one made from its <c>release_info.json</c> when it has no record, or null with neither.</summary>
     public static InstalledBuild? Read(string gameFolder)
     {
         string path = Path.Combine(gameFolder, FileName);
@@ -67,15 +68,15 @@ public sealed record InstalledBuild(string Branch, ulong Manifest, uint Build, s
     }
 
     /// <summary>
-    /// An install with no <c>installed.json</c>: a tested version is known by its release information's hash, and is taken to be its
-    /// profile's Steam build on the beta branch. Anything else is an untested game of unknown origin.
+    /// A game folder with no <c>installed.json</c>, such as one the simulator tool copies in: a tested version is known by its release
+    /// information's hash, though not the branch it came from. Anything else is an untested game of unknown origin.
     /// </summary>
     public static InstalledBuild? FromReleaseInfo(string gameFolder)
     {
         string path = Path.Combine(gameFolder, GameLayout.ReleaseInfo);
         if (!File.Exists(path)) return null;
         if (GameProfile.ForReleaseInfo(Sha256File.Of(path)) is { Steam: { } steam } profile)
-            return new InstalledBuild(BetaBranch, steam.Manifest, 0, profile.Version, Tested: true);
+            return new InstalledBuild("", steam.Manifest, 0, profile.Version, Tested: true);
         return ReadVersion(path) is { } version ? new InstalledBuild("", 0, 0, version, Tested: false) : null;
     }
 

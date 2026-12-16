@@ -31,7 +31,7 @@ public sealed class BuiltInModStageTests : IDisposable
         {
             var resolver = new DefaultAssemblyResolver();
             resolver.AddSearchDirectory(Bin);
-            return BuiltInModStage.WriteOutputs(BuiltInModStage.Weave(game, platform, [input], resolver), _folder);
+            return BuiltInModStage.WriteOutputs(BuiltInModStage.Weave(game, platform, [input], resolver), _folder, null);
         }
     }
 
@@ -123,7 +123,7 @@ public sealed class BuiltInModStageTests : IDisposable
     [Fact]
     public void TheCatalogIsValidJsonWithNoMods()
     {
-        BuiltInModStage.WriteOutputs([], _folder);
+        BuiltInModStage.WriteOutputs([], _folder, null);
         using var catalog = JsonDocument.Parse(File.ReadAllText(Path.Combine(_folder, GameFolder.ModCatalog)));
         Assert.Equal(0, catalog.RootElement.GetProperty("mods").GetArrayLength());
     }

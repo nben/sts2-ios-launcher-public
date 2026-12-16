@@ -1,0 +1,178 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
+using Godot;
+using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Platform;
+
+namespace STS2Mobile.GameHost;
+
+internal static partial class PortraitProof
+{
+    private sealed record MapLeg(object From, object To, MapLegKind Kind, IReadOnlyList<TextureRect> Dots);
+
+    /// <summary>
+    /// The travel map after the first fight: the routes still open stand out against the map with the legend closed
+    /// and open, a fork several floors ahead can be traced, the current room and its next rooms are marked and clear
+    /// of the legend, and panning from a room or holding a room type in the legend does not travel.
+    /// </summary>
+    private static async Task RunMapRoutesAsync(SceneTree tree, NGame game, bool portrait)
+    {
+        ClearNextStepFile();
+        if (portrait) await EnsurePortraitAsync(tree, game);
+        else await EnsureLandscapeAsync(tree, game);
+        object player = await StartProofRunAsync(tree, game, 0, false, false, false, closeRelicHover: true);
+        var map = (Control)StaticProp(GameType(ScreensNs + "Map.NMapScreen"), "Instance")!;
+        object run = Prop(player, "RunState")!;
+        await EnterFirstRewardFightAsync(tree, map, run);
+        await RunConsoleCmdAsync(Sts2, "WinConsoleCmd", player, []);
+        await WaitFramesAsync(tree, 180);
+        DismissFtues(tree, Sts2);
+        Control rewards = FindScreen(tree, "NRewardsScreen") ?? throw new InvalidOperationException("The loot screen did not open.");
+        Control leave = rewards.GetNode<Control>("ProceedButton");
+        await TapAsync(tree, CentreOf(leave));
+        await WaitFramesAsync(tree, 45);
+        if (FindScreen(tree, "NCombatRewardFtue") is { } reminder)
+        {
+            await TapAsync(tree, CentreOf(reminder.GetNode<Control>("FtuePopup/FtueConfirmButton")));
+            await WaitFramesAsync(tree, 30);
+            await TapAsync(tree, CentreOf(leave));
+        }
+        await WaitFramesAsync(tree, 90);
+        DismissFtues(tree, Sts2);
+        if (!map.IsVisibleInTree() || Prop(map, "IsTravelEnabled") is not true)
+            throw new InvalidOperationException("The travel map did not open after the loot.");
+
+        var results = new List<string>();
+        var failures = new List<string>();
+        async Task Check(string step, bool passed, string detail)
+        {
+            await TouchStepAsync(tree, step, $"pass={passed} {detail}", results);
+            if (!passed) failures.Add(step);
+        }
+        Rect2 canvas = tree.Root.GetVisibleRect();
+        var pointNodes = (IDictionary)Field(map, "_mapPointDictionary")!;
+        object current = Prop(Prop(run, "CurrentMapPoint")!, "coord")!;
+        int visited = ((ICollection)Prop(run, "VisitedMapCoords")!).Count;
+        Control currentNode = (Control)pointNodes[current]!;
+        Control[] nextNodes = pointNodes.Values.Cast<Control>().Where(p => Prop(p, "State")?.ToString() == "Travelable").ToArray();
+        Button? Pill() => portrait ? PortraitBetweenLayout.LegendPill(map) : LandscapeMapLegendLayout.LegendPill(map);
+        Control legend = map.GetNode<Control>("%MapLegend");
+        bool Stayed() => map.IsVisibleInTree() && Prop(map, "IsTraveling") is not true &&
+            Equals(Prop(Prop(run, "CurrentMapPoint")!, "coord"), current) && ((ICollection)Prop(run, "VisitedMapCoords")!).Count == visited;
+        bool ClearOfLegend(Control point)
+        {
+            Rect2 rect = CanvasRectOf(point);
+            return canvas.Encloses(rect) && (Pill() is not { } pill || !CanvasRectOf(pill).Intersects(rect)) &&
+                (!legend.IsVisibleInTree() || !CanvasRectOf(legend).Intersects(rect));
+        }
+        string Here()
+        {
+            var marker = (Control)Field(map, "_marker")!;
+            bool marked = marker.IsVisibleInTree() && CanvasRectOf(marker).Intersects(CanvasRectOf(currentNode));
+            bool clear = ClearOfLegend(currentNode) && nextNodes.Length > 0 && nextNodes.All(ClearOfLegend);
+            return marked && clear ? "" : $"marked={marked} clear={clear} next={nextNodes.Length}";
+        }
+
+        await WaitFramesAsync(tree, 12);
+        List<MapLeg> legs = MapLegs(map);
+        Color background = (Color)Prop(Prop(run, "Act")!, "MapBgColor")!;
+        string styling = RouteStyling(legs, background, out string contrast);
+        int currentRow = Row(current);
+        var ahead = legs.Where(l => l.Kind == MapLegKind.Onward && Row(l.From) >= currentRow + 3).ToList();
+        // The lowest room three or more floors ahead where an open route splits: the fork the pan must bring into view.
+        MapLeg[] fork = ahead.GroupBy(l => l.From).Where(g => g.Count() > 1).OrderBy(g => Row(g.Key)).FirstOrDefault()?.ToArray() ?? [];
+        bool ForkOnScreen() => fork.Length > 0 && ClearOfLegend((Control)pointNodes[fork[0].From]!) &&
+            fork.All(l => l.Dots.All(d => canvas.Encloses(CanvasRectOf(d))));
+        string here = Here();
+        await Check("routes-legend-closed", styling.Length == 0 && here.Length == 0 && fork.Length > 0 && !legend.IsVisibleInTree(),
+            $"{contrast} {styling} {here} ahead={ahead.Count} fork-row={(fork.Length > 0 ? Row(fork[0].From) : -1)} current-row={currentRow} legs={string.Join(",", legs.GroupBy(l => l.Kind).Select(g => $"{g.Key}:{g.Count()}"))}");
+
+        await TapAsync(tree, CentreOf(Pill()!));
+        await WaitFramesAsync(tree, 25);
+        Control merchant = legend.GetNode<Control>("LegendItems/MerchantLegendItem");
+        var shopIcons = pointNodes.Values.Cast<Control>().Where(p => Prop(Prop(p, "Point")!, "PointType")?.ToString() == "Shop")
+            .Select(p => p.GetNode<Control>("%Icon")).ToDictionary(icon => icon, icon => icon.Scale.X);
+        Vector2 at = CentreOf(merchant);
+        SendTouch(tree, at, pressed: true);
+        bool highlighted;
+        try
+        {
+            await WaitFramesAsync(tree, 12);
+            highlighted = shopIcons.Count > 0 && shopIcons.All(pair => pair.Key.Scale.X > pair.Value + 0.05f);
+        }
+        finally
+        {
+            SendTouch(tree, at, pressed: false);
+        }
+        await WaitFramesAsync(tree, 20);
+        here = Here();
+        styling = RouteStyling(MapLegs(map), background, out _);
+        await Check("routes-legend-open", legend.IsVisibleInTree() && highlighted && Stayed() && here.Length == 0 && styling.Length == 0,
+            $"legend={legend.IsVisibleInTree()} shop-icons={shopIcons.Count} highlighted={highlighted} stayed={Stayed()} {here} {styling}");
+
+        // A pan that starts on a room the player could travel to, as a thumb would, carries the map down to show the routes ahead.
+        Vector2 from = CentreOf(nextNodes[0]);
+        int pans = 0;
+        for (; pans == 0 || pans < 4 && !ForkOnScreen(); pans++)
+        {
+            await DragAsync(tree, from, from + new Vector2(0f, canvas.Size.Y * 0.3f), 16);
+            await WaitFramesAsync(tree, 60);
+            from = canvas.GetCenter() - new Vector2(0f, canvas.Size.Y * 0.2f);
+        }
+        await Check("routes-ahead-legend-open", Stayed() && ForkOnScreen() && legend.IsVisibleInTree(),
+            $"stayed={Stayed()} fork-on-screen={ForkOnScreen()} pans={pans}");
+
+        await TapAsync(tree, CentreOf(Pill()!));
+        await WaitFramesAsync(tree, 25);
+        styling = RouteStyling(MapLegs(map), background, out _);
+        await Check("routes-ahead-legend-closed", Stayed() && ForkOnScreen() && !legend.IsVisibleInTree() && styling.Length == 0,
+            $"stayed={Stayed()} fork-on-screen={ForkOnScreen()} {styling}");
+
+        GD.Print("Map route results: " + string.Join("; ", results));
+        if (failures.Count > 0) throw new InvalidOperationException("Map routes failed: " + string.Join(", ", failures));
+    }
+
+    private static int Row(object coord) => Convert.ToInt32(Field(coord, "row"));
+
+    private static List<MapLeg> MapLegs(Control map)
+    {
+        var paths = (IDictionary)Field(map, "_paths")!;
+        var points = (IDictionary)Field(map, "_mapPointDictionary")!;
+        bool InState(object coord, string state) => points.Contains(coord) && Prop(points[coord]!, "State")?.ToString() == state;
+        var pairs = paths.Keys.Cast<ITuple>().Select(t => (From: t[0]!, To: t[1]!)).ToList();
+        Dictionary<(object From, object To), MapLegKind> kinds =
+            MapRouteMath.ClassifyLegs(pairs, c => InState(c, "Traveled"), c => InState(c, "Travelable"));
+        return paths.Keys.Cast<ITuple>()
+            .Select(t =>new MapLeg(t[0]!, t[1]!, kinds[(t[0]!, t[1]!)], (IReadOnlyList<TextureRect>)paths[t]!)).ToList();
+    }
+
+    /// <summary>
+    /// What is wrong with the dots' look, or nothing: next legs the largest, onward legs larger and dark enough to read
+    /// against the map (contrast 2.5 or more), unreachable legs faded. Contrast is the WCAG ratio of relative luminance.
+    /// </summary>
+    private static string RouteStyling(List<MapLeg> legs, Color background, out string contrast)
+    {
+        static double Luminance(Color c) => 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+        static double Linear(float v) => v <= 0.04045 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        double Ratio(Color c)
+        {
+            Color seen = background.Lerp(new Color(c.R, c.G, c.B), c.A);
+            double a = Luminance(seen) + 0.05, b = Luminance(background) + 0.05;
+            return Math.Max(a, b) / Math.Min(a, b);
+        }
+        TextureRect[] Dots(MapLegKind kind) => legs.Where(l => l.Kind == kind).SelectMany(l => l.Dots).ToArray();
+        TextureRect[] next = Dots(MapLegKind.Next), onward = Dots(MapLegKind.Onward), unreachable = Dots(MapLegKind.Unreachable);
+        double onwardRatio = onward.Length > 0 ? onward.Min(d => Ratio(d.Modulate)) : 0;
+        double fadedRatio = unreachable.Length > 0 ? unreachable.Max(d => Ratio(d.Modulate)) : 0;
+        contrast = $"onward-contrast={onwardRatio:F2} unreachable-contrast={fadedRatio:F2}";
+        var problems = new List<string>();
+        if (next.Length == 0 || next.Any(d => d.Scale.X < 1.5f)) problems.Add($"next={next.Length}");
+        if (onward.Length == 0 || onward.Any(d => d.Scale.X < 1.25f) || onwardRatio < 2.5) problems.Add($"onward={onward.Length}");
+        if (unreachable.Length == 0 || unreachable.Any(d => d.Modulate.A > 0.5f) || fadedRatio >= onwardRatio) problems.Add($"unreachable={unreachable.Length}");
+        return string.Join(" ", problems);
+    }
+}

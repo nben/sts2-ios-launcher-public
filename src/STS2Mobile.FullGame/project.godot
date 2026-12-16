@@ -13,7 +13,7 @@ config/use_custom_user_dir=true
 config/custom_user_dir_name="sts2-ios-full-game-development"
 config/features=PackedStringArray("4.5", "C#", "Mobile")
 config/icon="res://icon.png"
-boot_splash/bg_color=Color(0.118, 0.106, 0.18, 1)
+boot_splash/bg_color=Color(0.043, 0.047, 0.055, 1)
 boot_splash/show_image=false
 ; The game's settings have this too. With no game here, a download's log would otherwise wait for the next error.
 run/flush_stdout_on_print=true
@@ -26,7 +26,7 @@ window/size/viewport_width=1920
 window/size/viewport_height=1080
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-; The launcher is portrait and the game landscape: sensor lets every orientation into the plist, and
+; The launcher is portrait and the game landscape or portrait: sensor lets every orientation into the plist, and
 ; native/orientation_guard.mm decides which one the app is in.
 window/handheld/orientation=6
 ; Cards are dragged upward from the bottom edge, which is also the iOS gesture for leaving an app.

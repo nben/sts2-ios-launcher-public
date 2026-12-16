@@ -42,6 +42,34 @@ Compare(new CCloud_CompleteAppUploadBatch_Request { appid = 2868840, batch_id = 
 // Lobby chat: the app's own handler sends one and reads the other.
 Compare(new CMsgClientMMSSendLobbyChatMsg { app_id = 2868840, steam_id_lobby = 109775241000000001, steam_id_target = 0, lobby_message = [1, 2, 3] });
 Compare(new CMsgClientMMSLobbyChatMsg { app_id = 2868840, steam_id_lobby = 109775241000000001, steam_id_sender = 76561198000000002, lobby_message = [4, 5] });
+// The Workshop: listing, search, details with what an item needs and its uploads for game branches.
+Compare(new CPublishedFile_GetUserFiles_Request { steamid = 76561198000000002, appid = 2868840, type = "mysubscriptions", page = 1, numperpage = 100, return_children = true });
+Compare(new CPublishedFile_QueryFiles_Request { query_type = 12, search_text = "relics", appid = 2868840, numperpage = 30, return_details = true, strip_description_bbcode = true });
+var details = new CPublishedFile_GetDetails_Request { appid = 2868840, includechildren = true, short_description = true };
+details.publishedfileids.AddRange([3512345678, 3512345679]);
+Compare(details);
+var item = new PublishedFileDetails
+{
+    result = 1, publishedfileid = 3512345678, consumer_appid = 2868840, title = "Fixture", hcontent_file = 9876543210987654321, time_updated = 1790845763, file_size = 2048,
+};
+item.children.Add(new PublishedFileDetails.Child { publishedfileid = 3512345679, sortorder = 0, file_type = 0 });
+item.author_snapshots.Add(new PublishedFileAuthorSnapshot { timestamp = 1790845000, game_branch_min = "public", game_branch_max = "public-beta", manifestid = 1234567890123 });
+var answer = new CPublishedFile_GetDetails_Response();
+answer.publishedfiledetails.Add(item);
+Compare(answer);
+var listing = new CPublishedFile_QueryFiles_Response { total = 1 };
+listing.publishedfiledetails.Add(item);
+Compare(listing);
+// A Workshop author's public name: the launcher's own Player service call.
+var names = new CPlayer_GetPlayerLinkDetails_Request();
+names.steamids.AddRange([76561198000000002, 76561198000000003]);
+Compare(names);
+var linked = new CPlayer_GetPlayerLinkDetails_Response();
+linked.accounts.Add(new CPlayer_GetPlayerLinkDetails_Response.PlayerLinkDetails
+{
+    public_data = new CPlayer_GetPlayerLinkDetails_Response.PlayerLinkDetails.AccountPublicData { steamid = 76561198000000002, persona_name = "Author" },
+});
+Compare(linked);
 UploadBlocksSurviveTheGeneratedReader();
 BoundedHeaderStopsAtItsLength();
 

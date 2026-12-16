@@ -25,7 +25,7 @@ src/STS2Mobile.FullGame/addons/
 src/STS2Mobile.FullGame/icon.png
 src/STS2Mobile.FullGame/icon.png.import
 
-# Game binaries, packs, archives and media are never source files, wherever they land.
+# Game binaries, packs, archives, media, assets and saves are never source files, wherever they land.
 *.dll
 *.pdb
 *.exe
@@ -44,6 +44,12 @@ src/STS2Mobile.FullGame/icon.png.import
 *.pdf
 *.mov
 *.mp4
+*.bank
+*.ctex
+*.skel
+*.spine
+*.atlas
+*.save
 
 # Signing and local setup choices never belong in source control.
 .env

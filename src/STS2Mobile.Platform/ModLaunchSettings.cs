@@ -1,6 +1,6 @@
 namespace STS2Mobile.Platform;
 
-/// <summary>The choice made before the game assembly loads. Changes on the home screen take effect after reopening.</summary>
+/// <summary>The choice made before the game assembly loads. A change on the Mods screen takes effect at Play, or after reopening once the assembly is loaded.</summary>
 public static class ModLaunchSettings
 {
     public const string FileName = "mods-enabled";
@@ -17,7 +17,7 @@ public static class ModLaunchSettings
     /// </summary>
     public static bool PlayerAgreedToModLoading() => Enabled;
 
-    /// <summary>Captures the choice once at launcher startup. A test launch may explicitly override it with 1 or 0.</summary>
+    /// <summary>Captures the choice at launcher startup, and again at Play after the switch changed. A test launch may explicitly override it with 1 or 0.</summary>
     public static void Capture(string launcherFolder, string? overrideValue = null) =>
         Enabled = overrideValue switch { "1" => true, "0" => false, _ => Read(launcherFolder) };
 

@@ -1,8 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!--
-    A console app rather than xUnit so it can also be published with NativeAOT: there protobuf-net's
-    reflection serializer is unavailable, and the generated wire code is checked on its own.
-  -->
+  <!-- Compares the app's generated Steam wire code with protobuf-net's reflection serializer, message by message. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>

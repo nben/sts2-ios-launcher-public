@@ -1,7 +1,7 @@
 """Prepare the host project from pinned dependencies. No game file takes part.
 
 The host project holds only what the host itself owns: its launcher scene, the native extension registrations, the static
-SteamKit2 and a placeholder icon. The game's files reach the phone's data folder instead.
+SteamKit2, the edited Harmony and a placeholder icon. The game's files reach the phone's data folder instead.
 """
 
 import argparse
@@ -12,6 +12,7 @@ import subprocess
 import zlib
 from pathlib import Path
 
+import patch_fmod_file_thread
 from hashing import sha256_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -55,6 +56,9 @@ def stage_native_extensions() -> list[dict]:
     changes = []
     libs = addons / "fmod/libs"
     shutil.copytree(ROOT / "vendor/fmod/2.03.06/gdextension/ios", libs / "ios")
+    # Only the release library ships (ios.release); the debug one is left as it came.
+    for library in sorted((libs / "ios").rglob(patch_fmod_file_thread.LIBRARY)):
+        changes.append({"path": str(library.relative_to(HOST)), **patch_fmod_file_thread.patch_file(library)})
     for library in sorted((libs / "ios").rglob("*.dylib")):
         original = sha256_file(library)
         subprocess.run(["install_name_tool", "-id", f"@rpath/{library.name}", str(library)], check=True)
@@ -94,29 +98,31 @@ def placeholder_icon(size: int = ICON_SIZE) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
 
 
-def prepare(steam: Path) -> None:
+def prepare(steam: Path, harmony: Path) -> None:
     verify_native(ROOT / "vendor/fmod/2.03.06", "2.03.06")
     verify_native(ROOT / "vendor/spine/4.2-godot4.5.1", "4.2")
     native_changes = stage_native_extensions()
     (HOST / "icon.png").write_bytes(placeholder_icon())
     staged = HOST / "staged"
     staged.mkdir(exist_ok=True)
-    steamkit = {}
+    hashes = {"steamKit": {}, "harmony": {}}
     for target in ("net9.0", "net10.0"):
         destination = staged / target
         destination.mkdir(exist_ok=True)
-        shutil.copy2(steam / target / "SteamKit2.dll", destination / "SteamKit2.dll")
-        steamkit[target] = sha256_file(destination / "SteamKit2.dll")
-    (staged / "host-preparation.json").write_text(json.dumps({"steamKit": steamkit, "nativeChanges": native_changes}, indent=2) + "\n")
+        for key, folder, name in (("steamKit", steam, "SteamKit2.dll"), ("harmony", harmony, "0Harmony.dll")):
+            shutil.copy2(folder / target / name, destination / name)
+            hashes[key][target] = sha256_file(destination / name)
+    (staged / "host-preparation.json").write_text(json.dumps(hashes | {"nativeChanges": native_changes}, indent=2) + "\n")
     print("Prepared the host project.")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--steam", type=Path, required=True, help="folder of SteamKit2.dll per target framework (scripts/stage-steam.sh)")
+    parser.add_argument("--harmony", type=Path, required=True, help="folder of 0Harmony.dll per target framework (scripts/stage-harmony.sh)")
     args = parser.parse_args()
     try:
-        prepare(args.steam)
+        prepare(args.steam, args.harmony)
     except ValueError as error:
         raise SystemExit(str(error)) from None
 

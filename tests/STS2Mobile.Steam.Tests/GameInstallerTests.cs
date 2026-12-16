@@ -64,18 +64,108 @@ public sealed class GameInstallerTests : IDisposable
         Assert.False(File.Exists(Record));
     }
 
-    /// <summary>The host code is built against one game version, and an older Stable did not start: Stable waits for a tested build.</summary>
+    /// <summary>Stable is offered as Beta is, tested or not: an untested one's code is checked before anything else is fetched.</summary>
     [Fact]
-    public void AnUntestedStableIsNotOfferedButATestedOneIs()
+    public void AnUntestedStableIsACandidateLikeAnUntestedBeta()
     {
         var untested = Installer().Check(new BranchBuild(GameInstaller.NormalBranch, 9, 999));
-        Assert.Equal(GameVersionProblem.UntestedStable, untested.Problem);
+        Assert.Equal(GameVersionProblem.None, untested.Problem);
         Assert.False(untested.Tested);
-        Assert.Contains("does not run with this app yet", GameInstallMessages.Problem(untested, "Stable"));
-        Assert.Contains("Nothing was downloaded or deleted", GameInstallMessages.Problem(untested, "Stable"));
+        Assert.False(untested.CodeChecked);
         var tested = Installer().Check(new BranchBuild(GameInstaller.NormalBranch, 9, Manifest));
         Assert.Equal(GameVersionProblem.None, tested.Problem);
         Assert.True(tested.Tested);
+    }
+
+    [Fact]
+    public void TheCodePlanIsTheAssembliesThePatchesReadInAFolderBesideTheGame()
+    {
+        var installer = Installer();
+        var plan = installer.Plan(null, ManifestOf());
+        var code = installer.CodePlan(999, plan);
+        string folder = Path.Combine(Game + GameInstaller.CheckSuffix, "999", "original");
+        Assert.Equal(new[] { "Sentry.Godot.dll", "Sentry.dll", "sts2.dll" }.Select(name => Path.Combine(folder, name)), code.Select(file => file.Path).Order(StringComparer.Ordinal));
+        Assert.All(code, file => Assert.Same(plan.Single(other => Path.GetFileName(other.Path) == Path.GetFileName(file.Path)).Source, file.Source));
+    }
+
+    /// <summary>A plan whose one file is <c>original/sts2.dll</c>, served by <paramref name="chunks"/>.</summary>
+    private DepotFile[] CodeOnlyPlan(FakeChunks chunks)
+    {
+        var source = chunks.File();
+        source.FileHash = SHA1.HashData(chunks.Content);
+        return [new DepotFile(source, Path.Combine(Game, "original/sts2.dll"), null)];
+    }
+
+    [Fact]
+    public async Task AnUntestedBuildWhoseCodeCannotRunIsRefusedWithNothingElseTouched()
+    {
+        WriteGame();
+        var installer = Installer();
+        var chunks = new FakeChunks("new code"u8.ToArray(), 4);
+        string? checkedFolder = null;
+        var check = await installer.CheckCodeAsync(installer.Check(new BranchBuild(GameInstaller.NormalBranch, 23811903, 999)), CodeOnlyPlan(chunks), chunks.Source, folder =>
+        {
+            checkedFolder = folder;
+            Assert.Equal("new code", File.ReadAllText(Path.Combine(folder, "sts2.dll")));
+            return Task.FromResult(new CodeCheck("it lacks Game.Thing::Count System.Int32, which the app's code uses", []));
+        }, CancellationToken.None);
+
+        Assert.Equal(GameVersionProblem.CannotRun, check.Problem);
+        Assert.True(check.CodeChecked);
+        Assert.Equal(Path.Combine(Game + GameInstaller.CheckSuffix, "999", "original"), checkedFolder);
+        Assert.False(Directory.Exists(Path.GetDirectoryName(checkedFolder)));
+        Assert.Equal("old", File.ReadAllText(Path.Combine(Game, "original/sts2.dll")));
+        Assert.False(File.Exists(Record));
+        string message = GameInstallMessages.Problem(check, "Stable");
+        Assert.Contains("Steam's Stable version (build 23811903, untested) cannot run with this app: it lacks Game.Thing::Count System.Int32, which the app's code uses.", message);
+        Assert.Contains("nothing else was downloaded or deleted", message);
+    }
+
+    [Fact]
+    public async Task CodeThatRunsIsTakenIntoTheDownloadAndNotFetchedAgain()
+    {
+        WriteGame();
+        var installer = Installer();
+        var chunks = new FakeChunks("new code"u8.ToArray(), 4);
+        var plan = CodeOnlyPlan(chunks);
+        var check = await installer.CheckCodeAsync(installer.Check(new BranchBuild(GameInstaller.BetaBranch, 26660232, 999)), plan, chunks.Source,
+            _ => Task.FromResult(new CodeCheck(null, ["Smaller fonts"], [new ModLeftOut("Opt", "Optional Mod", "it does not fit")])), CancellationToken.None);
+        Assert.Equal(GameVersionProblem.None, check.Problem);
+        Assert.Equal(["Smaller fonts"], check.Skipped);
+        Assert.Equal("Optional Mod", Assert.Single(check.LeftOut!).Name);
+        Assert.Contains("plays without: Smaller fonts", GameInstallMessages.UntestedNote(check));
+        int fetched = chunks.Reads.Count;
+
+        installer.Begin(GameInstaller.BetaBranch, 999, 26660232);
+        installer.TakeCheckedCode(999, plan);
+        Assert.False(Directory.Exists(Game + GameInstaller.CheckSuffix));
+        var result = await installer.DownloadAsync(plan, chunks.Source, null, CancellationToken.None);
+        Assert.Equal(1, result.ReusedFiles);
+        Assert.Equal(fetched, chunks.Reads.Count);
+        Assert.Equal("new code", File.ReadAllText(Path.Combine(Game, "original/sts2.dll")));
+    }
+
+    [Fact]
+    public async Task ATestedBuildsCodeIsNotFetchedToCheck()
+    {
+        var installer = Installer();
+        var chunks = new FakeChunks("code"u8.ToArray(), 4);
+        var check = await installer.CheckCodeAsync(installer.Check(new BranchBuild(GameInstaller.NormalBranch, 9, Manifest)), CodeOnlyPlan(chunks), chunks.Source,
+            _ => throw new InvalidOperationException("checked"), CancellationToken.None);
+        Assert.Equal(GameVersionProblem.None, check.Problem);
+        Assert.False(check.CodeChecked);
+        Assert.Empty(chunks.Reads);
+        Assert.False(Directory.Exists(Game + GameInstaller.CheckSuffix));
+    }
+
+    [Fact]
+    public void DeletingTheGameDeletesCheckedCodeToo()
+    {
+        WriteGame();
+        Directory.CreateDirectory(Path.Combine(Game + GameInstaller.CheckSuffix, "999", "original"));
+        Installer().Delete();
+        Assert.False(Directory.Exists(Game));
+        Assert.False(Directory.Exists(Game + GameInstaller.CheckSuffix));
     }
 
     [Fact]
@@ -266,7 +356,7 @@ public sealed class GameInstallerTests : IDisposable
     }
 
     [Fact]
-    public void StablesMissingReportingAssemblyIsAllowedUnlessTheProfilePinsIt()
+    public void AnUntestedBuildMissingAReportingAssemblyIsAllowedUnlessTheProfilePinsIt()
     {
         var plan = Installer().Plan(null, ManifestOf(1000, "Sentry.Godot.dll"));
         Assert.Equal(7, plan.Count);
@@ -277,32 +367,35 @@ public sealed class GameInstallerTests : IDisposable
     }
 }
 
-/// <summary>A real manifest from Steam's cache on this Mac. Skipped where there is none.</summary>
-public sealed class CachedManifestFactAttribute : FactAttribute
-{
-    public CachedManifestFactAttribute(ulong manifest = 0)
-    {
-        if (!File.Exists(InstalledManifest.PathOf(manifest == 0 ? GameProfile.Current.Steam!.Manifest : manifest))) Skip = "No such Steam manifest on this Mac.";
-    }
-}
-
-/// <summary>The real manifest of the tested version, from Steam's cache on this Mac, with the real pack. Skipped where there is none.</summary>
+/// <summary>
+/// The real manifest of the installed tested version, from Steam's cache on this Mac, with the real pack. Skipped where the install is
+/// not a tested version (its <c>release_info.json</c> is no profile's, as after a Steam update) or its manifest is not cached.
+/// </summary>
 public sealed class InstalledManifestFactAttribute : FactAttribute
 {
     public InstalledManifestFactAttribute()
     {
-        if (!File.Exists(InstalledManifest.Path)) Skip = "No Steam manifest of the supported version on this Mac.";
+        if (InstalledManifest.Profile == null) Skip = "No install of a tested version on this Mac.";
+        else if (!File.Exists(InstalledManifest.Path)) Skip = "No Steam manifest of the installed version on this Mac.";
     }
 }
 
 internal static class InstalledManifest
 {
-    /// <summary>A manifest of Steam's normal version (Stable) for a build this app is not tested with (build 23811903).</summary>
-    public const ulong Stable = 8653035385353091849;
     private static readonly string Steam = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Library/Application Support/Steam");
-    public static string Path => PathOf(GameProfile.Current.Steam!.Manifest);
+
+    /// <summary>The game Steam installed, or with <c>STS2_GAME_DATA</c> the folder that data folder is in, such as Steam's <c>download_depot</c> output.</summary>
+    public static readonly string Game = Environment.GetEnvironmentVariable("STS2_GAME_DATA") is { } data
+        ? System.IO.Path.GetFullPath(System.IO.Path.Combine(data, "../../../.."))
+        : System.IO.Path.Combine(Steam, "steamapps/common/Slay the Spire 2");
+
+    private static readonly string ReleaseInfo = System.IO.Path.Combine(Game, "SlayTheSpire2.app/Contents/Resources", GameLayout.ReleaseInfo);
+
+    /// <summary>The tested version in <see cref="Game"/>.</summary>
+    public static readonly GameProfile? Profile = File.Exists(ReleaseInfo) ? GameProfile.ForReleaseInfo(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(ReleaseInfo)))) : null;
+
+    public static string Path => PathOf(Profile!.Steam!.Manifest);
     public static string PathOf(ulong manifest) => System.IO.Path.Combine(Steam, "depotcache", $"{GameLayout.Depot}_{manifest}.manifest");
-    public static string Game => System.IO.Path.Combine(Steam, "steamapps/common/Slay the Spire 2");
 }
 
 public sealed class RealManifestTests : IDisposable
@@ -314,10 +407,11 @@ public sealed class RealManifestTests : IDisposable
     [InstalledManifestFact]
     public void TheProfilesFilesAreAllInTheManifestWithTheirInstalledSizes()
     {
+        var profile = InstalledManifest.Profile!;
         var manifest = DepotManifest.LoadFromFile(InstalledManifest.Path)!;
-        Assert.Equal(GameProfile.Current.Steam!.Manifest, manifest.ManifestGID);
+        Assert.Equal(profile.Steam!.Manifest, manifest.ManifestGID);
         var installer = new GameInstaller(_folder, GameProfile.Known, () => 0);
-        var plan = installer.Plan(GameProfile.Current, manifest);
+        var plan = installer.Plan(profile, manifest);
         Assert.Equal(8, plan.Count);
         Assert.All(plan, file => Assert.NotNull(file.Sha256));
         Assert.All(plan, file => Assert.NotNull(file.SteamSha1));
@@ -327,23 +421,8 @@ public sealed class RealManifestTests : IDisposable
             Assert.Equal(new FileInfo(installed).Length, (long)file.Source.TotalSize);
         }
         Assert.InRange(GameInstaller.DownloadBytes(plan), 1_100_000_000, 1_300_000_000);
-        // The estimate from the manifest covers what v0.111.0 was measured to need.
-        Assert.InRange(GameInstaller.PeakDiskBytes(null, plan), GameProfile.Current.Steam.PeakDiskBytes, 5_100_000_000);
-    }
-
-    /// <summary>Steam's normal version has no profile and no <c>Sentry.Godot.dll</c>: its plan is Steam's hashes alone, with that file left out.</summary>
-    [CachedManifestFact(InstalledManifest.Stable)]
-    public void StablesPlanComesFromItsManifestByPath()
-    {
-        var manifest = DepotManifest.LoadFromFile(InstalledManifest.PathOf(InstalledManifest.Stable))!;
-        var installer = new GameInstaller(_folder, GameProfile.Known, () => 0);
-        Assert.False(installer.Check(new BranchBuild(GameInstaller.NormalBranch, 23811903, manifest.ManifestGID)).Tested);
-        var plan = installer.Plan(null, manifest);
-        Assert.Equal(7, plan.Count);
-        Assert.DoesNotContain(plan, file => file.Path.EndsWith("Sentry.Godot.dll"));
-        Assert.All(plan, file => Assert.Null(file.Sha256));
-        Assert.All(plan, file => Assert.NotNull(file.SteamSha1));
-        Assert.InRange(GameInstaller.PeakDiskBytes(null, plan), 4_600_000_000, 4_900_000_000);
+        // The estimate from the manifest covers what the version needs at its fullest: Steam's files, the converted textures and the game's pack.
+        Assert.InRange(GameInstaller.PeakDiskBytes(null, plan), profile.Steam.PeakDiskBytes, 5_500_000_000);
     }
 
     [InstalledManifestFact]
@@ -351,7 +430,7 @@ public sealed class RealManifestTests : IDisposable
     {
         var manifest = DepotManifest.LoadFromFile(InstalledManifest.Path)!;
         var installer = new GameInstaller(_folder, GameProfile.Known, () => 0);
-        var plan = installer.Plan(GameProfile.Current, manifest);
+        var plan = installer.Plan(InstalledManifest.Profile, manifest);
         foreach (var file in plan)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file.Path)!);

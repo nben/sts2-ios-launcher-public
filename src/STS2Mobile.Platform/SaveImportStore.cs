@@ -4,12 +4,25 @@ using System.Text.Json;
 
 namespace STS2Mobile.Platform;
 
+/// <summary>Which local save folder a Cloud comparison or Send reads from.</summary>
+public enum SaveSetKind
+{
+    /// <summary>The unmodded saves under <c>steam/&lt;account&gt;/</c>.</summary>
+    Standard,
+    /// <summary>The separate modded save profiles under <c>steam/&lt;account&gt;/modded/</c>.</summary>
+    Modded,
+}
+
+/// <summary>Summary of one local save set (Standard or Modded).</summary>
+public sealed record SaveSetSummary(int Files, int Profiles, int FinishedRuns, DateTimeOffset? LastChanged);
+
+/// <summary>Overview of both local save sets on this device for the Cloud saves screen.</summary>
+public sealed record LocalSaveSummary(SaveSetSummary Standard, SaveSetSummary Modded, bool ModdedMatchesStandard, bool ModdedIsNewer);
+
 /// <summary>
-/// Replaces the saves in the app's sandbox with a set that was copied into a staging folder
-/// (<c>save-import/&lt;stamp&gt;/manifest.json</c> plus <c>files/</c>): the player's Steam Cloud copy
-/// over the cable, or the player's cloud saves downloaded by the launcher (<see cref="Stage"/>). It
-/// also lists and reads the saves on this iPhone for a Send, and keeps a copy of what a Send replaces
-/// on Steam Cloud (<see cref="BackUpCloud"/>).
+/// Replaces the saves in the app's sandbox with the player's cloud saves that the launcher downloaded into a staging folder
+/// (<see cref="Stage"/>: <c>save-import/&lt;stamp&gt;/manifest.json</c> plus <c>files/</c>). It also lists and reads the saves on
+/// this iPhone for a Send, and keeps a copy of what a Send replaces on Steam Cloud (<see cref="BackUpCloud"/>).
 /// Nothing is used unless every file matches the manifest, and the saves it replaces are moved to
 /// a dated backup, never deleted. It reads and writes only below the user data directory it is
 /// given and never touches the network.
@@ -34,48 +47,74 @@ public sealed class SaveImportStore
     /// </summary>
     public PendingSaveImport? FindPending(string account)
     {
-        if (!Directory.Exists(ImportRoot)) return null;
-        foreach (string directory in Directory.GetDirectories(ImportRoot).OrderByDescending(Path.GetFileName, StringComparer.Ordinal))
+        var importRoot = new DirectoryInfo(ImportRoot);
+        if (!importRoot.Exists || SaveBackupStore.IsLink(importRoot)) return null;
+        foreach (DirectoryInfo directory in importRoot.EnumerateDirectories()
+            .Where(dir => !SaveBackupStore.IsLink(dir))
+            .OrderByDescending(dir => dir.Name, StringComparer.Ordinal))
         {
-            string manifest = Path.Combine(directory, ManifestName);
-            if (File.Exists(manifest)) return Verify(directory, manifest, account);
+            string? manifest = SaveBackupStore.TryGetRealFile(directory.FullName, ManifestName);
+            if (manifest != null) return Verify(directory.FullName, manifest, account);
         }
         return null;
     }
 
     /// <summary>
-    /// Moves the current saves of the import's account to <c>save-backups/&lt;stamp&gt;</c> and the
-    /// staged files into their place. Returns the backup directory. If the staged files cannot be
-    /// moved in, the previous saves are moved back.
+    /// Backs up the current saves of the import's account to <c>save-backups/&lt;stamp&gt;</c> and
+    /// swaps the staged files into their place atomically. Returns the backup directory. If anything
+    /// fails before the swap commits, the previous saves and staged import remain intact.
     /// </summary>
-    public string Apply(PendingSaveImport pending, DateTime utc)
+    public string Apply(PendingSaveImport pending, DateTime utc) => Apply(pending, utc, beforeSwap: null, afterSwap: null);
+
+    internal string Apply(PendingSaveImport pending, DateTime utc, Action? beforeSwap, Action? afterSwap = null)
     {
         string saves = AccountSaves(pending.Account);
-        string backup = Path.Combine(_userRoot, "save-backups", utc.ToString("yyyyMMdd'T'HHmmss'Z'"));
-        if (Directory.Exists(backup)) throw new IOException("A save backup with this time already exists.");
-        Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
-        Directory.CreateDirectory(Path.GetDirectoryName(saves)!);
-        bool hadSaves = Directory.Exists(saves);
-        if (hadSaves) Directory.Move(saves, backup);
-        else Directory.CreateDirectory(backup);
-        try { Directory.Move(Path.Combine(pending.Directory, FilesDirectory), saves); }
+        string backup = UniqueDirectory(Path.Combine(_userRoot, "save-backups", utc.ToString("yyyyMMdd'T'HHmmss'Z'")));
+        string backupPartial = backup + ".partial";
+        string pendingFiles = SaveBackupStore.TryGetRealDirectory(pending.Directory, FilesDirectory)
+            ?? throw new InvalidDataException("The staged import files folder is missing.");
+        string pendingManifest = SaveBackupStore.TryGetRealFile(pending.Directory, ManifestName)
+            ?? throw new InvalidDataException("The staged import manifest is missing.");
+        bool backupCreated = false;
+
+        try
+        {
+            SaveBackupStore.RestoreStagedDirectory(saves, staging =>
+            {
+                CopyDirectory(pendingFiles, staging);
+                foreach (string name in DeviceFiles)
+                {
+                    string? previous = SaveBackupStore.TryGetRealFile(saves, name);
+                    if (previous != null) File.Copy(previous, Path.Combine(staging, name), overwrite: true);
+                }
+                // The modded mirror never syncs, so an import has none. What the game keeps there besides the profiles (mods' own files) stays;
+                // the profiles become the imported ones, so they show with mods on too. The old mirror stays in the backup.
+                string? modded = SaveBackupStore.TryGetRealDirectory(saves, ModdedDirectory);
+                if (modded != null) CopyDirectory(modded, Path.Combine(staging, ModdedDirectory));
+                ReplaceModdedProfiles(staging);
+
+                SaveBackupStore.DeleteDirectoryOrLink(backupPartial);
+                Directory.CreateDirectory(backupPartial);
+                if (SaveBackupStore.TryGetRealDirectory(saves) != null)
+                    CopyDirectory(saves, backupPartial);
+                File.Copy(pendingManifest, Path.Combine(backupPartial, "import-manifest.json"));
+                Directory.Move(backupPartial, backup);
+                backupCreated = true;
+                return 0;
+            }, beforeSwap);
+        }
         catch
         {
-            if (hadSaves) Directory.Move(backup, saves);
+            SaveBackupStore.DeleteDirectoryOrLink(backupPartial);
+            if (backupCreated) SaveBackupStore.DeleteDirectoryOrLink(backup);
             throw;
         }
-        foreach (string name in DeviceFiles)
-        {
-            string previous = Path.Combine(backup, name);
-            if (File.Exists(previous)) File.Copy(previous, Path.Combine(saves, name));
-        }
-        // The modded mirror never syncs, so an import has none. What the game keeps there besides the profiles (mods' own files) stays;
-        // the profiles become the imported ones, so they show with mods on too. The old mirror stays in the backup.
-        string modded = Path.Combine(backup, ModdedDirectory);
-        if (Directory.Exists(modded)) CopyDirectory(modded, Path.Combine(saves, ModdedDirectory));
-        ReplaceModdedProfiles(saves);
-        File.Move(Path.Combine(pending.Directory, ManifestName), Path.Combine(backup, "import-manifest.json"));
-        Directory.Delete(pending.Directory);
+
+        afterSwap?.Invoke();
+        // Remove the manifest before removing the staged files so an interruption during cleanup
+        // never leaves FindPending seeing a manifest whose files have been removed.
+        if (File.Exists(pendingManifest)) File.Delete(pendingManifest);
+        SaveBackupStore.DeleteDirectoryOrLink(pending.Directory);
         return backup;
     }
 
@@ -88,8 +127,7 @@ public sealed class SaveImportStore
     public string Stage(string account, IReadOnlyList<StagedSave> files, string source, DateTime utc)
     {
         string stamp = utc.ToString("yyyyMMdd'T'HHmmss'Z'");
-        string directory = Path.Combine(ImportRoot, stamp);
-        if (Directory.Exists(directory)) throw new IOException("A save import with this time already exists.");
+        string directory = UniqueDirectory(Path.Combine(ImportRoot, stamp));
         if (files.Count == 0 || files.Any(file => !IsImportable(file.Name)) || files.Select(file => file.Name).Distinct(StringComparer.Ordinal).Count() != files.Count)
             throw new InvalidDataException("The saves to stage include a file an import may not contain.");
         WriteSet(directory, account, files, source, stamp);
@@ -98,31 +136,62 @@ public sealed class SaveImportStore
 
     /// <summary>
     /// Keeps a copy of Steam Cloud's files that a Send is about to replace or remove, in <c>save-backups/&lt;stamp&gt;-steam-cloud</c>
-    /// with a manifest like a staged import's, so they can be put back by hand. Returns the folder.
+    /// with a manifest like a staged import's, so they can be restored later. Returns the folder.
     /// </summary>
     public string BackUpCloud(string account, IReadOnlyList<StagedSave> files, DateTime utc)
     {
         string stamp = utc.ToString("yyyyMMdd'T'HHmmss'Z'");
-        string directory = Path.Combine(_userRoot, "save-backups", stamp + "-steam-cloud");
-        if (Directory.Exists(directory)) throw new IOException("A cloud backup with this time already exists.");
+        string directory = UniqueDirectory(Path.Combine(_userRoot, "save-backups", stamp + "-steam-cloud"));
         if (files.Count == 0 || files.Any(file => !IsImportable(file.Name)) || files.Select(file => file.Name).Distinct(StringComparer.Ordinal).Count() != files.Count)
             throw new InvalidDataException("The cloud files to back up include a file a backup may not contain.");
-        WriteSet(directory, account, files, "Steam Cloud before a Send from this iPhone", stamp);
+        WriteSet(directory, account, files, "Steam Cloud before a Send from this device", stamp);
         return directory;
     }
 
-    /// <summary>The account's saves on this iPhone that sync, with their SHA-1 and last change (to the second, as Steam keeps it).</summary>
-    public IReadOnlyList<SaveFileState> ListSaves(string account)
+    /// <summary>The account's standard saves on this device that sync, with their SHA-1 and last change (to the second, as Steam keeps it).</summary>
+    public IReadOnlyList<SaveFileState> ListSaves(string account) => ListSaves(account, SaveSetKind.Standard);
+
+    /// <summary>
+    /// The account's saves in <paramref name="set"/> with their SHA-1 and last change. For <see cref="SaveSetKind.Modded"/>, only profile
+    /// files are included so mod configuration files are never uploaded.
+    /// </summary>
+    public IReadOnlyList<SaveFileState> ListSaves(string account, SaveSetKind set)
     {
         string saves = AccountSaves(account);
+        string root = set == SaveSetKind.Modded ? Path.Combine(saves, ModdedDirectory) : saves;
         var found = new List<SaveFileState>();
-        foreach (var (path, name) in SyncedFiles(saves))
+        foreach (var (path, name) in SyncedFiles(root))
         {
+            if (set == SaveSetKind.Modded && !IsProfileFile(name)) continue;
             byte[] content = File.ReadAllBytes(path);
             var time = DateTimeOffset.FromUnixTimeSeconds(new DateTimeOffset(File.GetLastWriteTimeUtc(path)).ToUnixTimeSeconds());
             found.Add(new SaveFileState(name, Convert.ToHexStringLower(SHA1.HashData(content)), content.LongLength, time));
         }
         return found.OrderBy(file => file.Name, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>Summarizes both Standard and Modded local save sets so the Cloud saves screen can show where recent progress lives.</summary>
+    public LocalSaveSummary SummarizeLocal(string account)
+    {
+        var standardFiles = ListSaves(account, SaveSetKind.Standard);
+        var moddedFiles = ListSaves(account, SaveSetKind.Modded);
+        var standard = BuildSummary(standardFiles);
+        var modded = BuildSummary(moddedFiles);
+        var standardProfileHashes = standardFiles
+            .Where(file => IsProfileFile(file.Name))
+            .ToDictionary(file => file.Name, file => file.Sha1Hex, StringComparer.Ordinal);
+        bool matches = moddedFiles.Count == standardProfileHashes.Count &&
+            moddedFiles.All(file => standardProfileHashes.TryGetValue(file.Name, out string? hash) && hash == file.Sha1Hex);
+        bool moddedNewer = modded.Files > 0 && !matches &&
+            (standard.LastChanged == null || (modded.LastChanged != null && modded.LastChanged > standard.LastChanged));
+        return new LocalSaveSummary(standard, modded, matches, moddedNewer);
+
+        static SaveSetSummary BuildSummary(IReadOnlyList<SaveFileState> files)
+        {
+            var (profiles, runs) = Describe(files.Select(file => file.Name));
+            DateTimeOffset? newest = files.Select(file => (DateTimeOffset?)file.Time).DefaultIfEmpty(null).Max();
+            return new SaveSetSummary(files.Count, profiles, runs, newest);
+        }
     }
 
     /// <summary>
@@ -143,18 +212,30 @@ public sealed class SaveImportStore
 
     /// <summary>
     /// Makes the profiles the game uses with mods on the same as the saves that sync, after copying the old ones to
-    /// <c>save-backups/&lt;stamp&gt;-modded</c>. Returns that folder, or null when there was no modded folder to keep.
+    /// <c>save-backups/&lt;stamp&gt;-modded/steam/&lt;account&gt;/modded</c>. Returns that backup folder, or null when
+    /// there were no modded files to keep.
     /// </summary>
     public string? CopySyncedToModded(string account, DateTime utc)
     {
         string saves = AccountSaves(account);
         string modded = Path.Combine(saves, ModdedDirectory);
         string? backup = null;
-        if (Directory.Exists(modded))
+        if (SaveBackupStore.EnumerateRegularFiles(modded).Any())
         {
-            backup = Path.Combine(_userRoot, "save-backups", utc.ToString("yyyyMMdd'T'HHmmss'Z'") + "-modded");
-            if (Directory.Exists(backup)) throw new IOException("A save backup with this time already exists.");
-            CopyDirectory(modded, backup);
+            backup = UniqueDirectory(Path.Combine(_userRoot, "save-backups", utc.ToString("yyyyMMdd'T'HHmmss'Z'") + "-modded"));
+            string partial = backup + ".partial";
+            SaveBackupStore.DeleteDirectoryOrLink(partial);
+            Directory.CreateDirectory(Path.GetDirectoryName(backup)!);
+            try
+            {
+                CopyDirectory(modded, Path.Combine(partial, "steam", account, ModdedDirectory));
+                Directory.Move(partial, backup);
+            }
+            catch
+            {
+                SaveBackupStore.DeleteDirectoryOrLink(partial);
+                throw;
+            }
         }
         ReplaceModdedProfiles(saves);
         return backup;
@@ -169,11 +250,20 @@ public sealed class SaveImportStore
     private static void ReplaceModdedProfiles(string saves)
     {
         string modded = Path.Combine(saves, ModdedDirectory);
-        if (Directory.Exists(modded))
+        var moddedInfo = new DirectoryInfo(modded);
+        if (SaveBackupStore.IsLink(moddedInfo)) return;
+        if (moddedInfo.Exists)
         {
-            foreach (string file in Directory.GetFiles(modded, "profile.save*")) File.Delete(file);
-            foreach (string directory in Directory.GetDirectories(modded, "profile*"))
-                if (Path.GetFileName(directory) is { Length: > 7 } name && name[7..].All(char.IsAsciiDigit)) Directory.Delete(directory, recursive: true);
+            foreach (FileSystemInfo item in moddedInfo.EnumerateFileSystemInfos())
+            {
+                if (SaveBackupStore.IsLink(item)) continue;
+                if (item is FileInfo file && file.Name.StartsWith("profile.save", StringComparison.Ordinal))
+                    file.Delete();
+                else if (item is DirectoryInfo dir && dir.Name.Length > 7
+                    && dir.Name.StartsWith("profile", StringComparison.Ordinal)
+                    && dir.Name[7..].All(char.IsAsciiDigit))
+                    dir.Delete(recursive: true);
+            }
         }
         foreach (var (path, name) in SyncedFiles(saves).Where(file => IsProfileFile(file.Name)).ToList())
         {
@@ -187,11 +277,27 @@ public sealed class SaveImportStore
     /// <summary>Whether this iPhone has any save of the account's that syncs.</summary>
     public bool HasSaves(string account) => SyncedFiles(AccountSaves(account)).Any();
 
-    /// <summary>One of the account's save files, read for a Send.</summary>
-    public byte[] ReadSave(string account, string name)
+    /// <summary>One of the account's save files, read for a Send or incremental Get reuse.</summary>
+    public byte[] ReadSave(string account, string name) => ReadSave(account, name, SaveSetKind.Standard);
+
+    public byte[] ReadSave(string account, string name, SaveSetKind set)
     {
         if (!IsImportable(name)) throw new ArgumentException("Not a save file that syncs.", nameof(name));
-        return File.ReadAllBytes(Path.Combine(AccountSaves(account), name));
+        if (set == SaveSetKind.Modded && !IsProfileFile(name)) throw new ArgumentException("Not a modded profile save file.", nameof(name));
+        string root = set == SaveSetKind.Modded ? Path.Combine(AccountSaves(account), ModdedDirectory) : AccountSaves(account);
+        string path = SaveBackupStore.TryGetRealFile(root, name)
+            ?? throw new FileNotFoundException("The save file does not exist.", Path.Combine(root, name));
+        return File.ReadAllBytes(path);
+    }
+
+    internal static string UniqueDirectory(string basePath)
+    {
+        if (!Directory.Exists(basePath)) return basePath;
+        for (int suffix = 2; ; suffix++)
+        {
+            string candidate = $"{basePath}-{suffix}";
+            if (!Directory.Exists(candidate)) return candidate;
+        }
     }
 
     private string AccountSaves(string account)
@@ -202,11 +308,10 @@ public sealed class SaveImportStore
 
     private static IEnumerable<(string Path, string Name)> SyncedFiles(string saves)
     {
-        if (!Directory.Exists(saves)) yield break;
-        foreach (string path in Directory.EnumerateFiles(saves, "*", SearchOption.AllDirectories))
+        foreach (FileInfo file in SaveBackupStore.EnumerateRegularFiles(saves))
         {
-            string name = Path.GetRelativePath(saves, path).Replace(Path.DirectorySeparatorChar, '/');
-            if (IsImportable(name)) yield return (path, name);
+            string name = Path.GetRelativePath(saves, file.FullName).Replace(Path.DirectorySeparatorChar, '/');
+            if (IsImportable(name)) yield return (file.FullName, name);
         }
     }
 
@@ -246,7 +351,10 @@ public sealed class SaveImportStore
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             }
-            File.WriteAllBytes(Path.Combine(directory, ManifestName), manifest.ToArray());
+            string manifestPath = Path.Combine(directory, ManifestName);
+            string partialManifest = manifestPath + ".partial";
+            File.WriteAllBytes(partialManifest, manifest.ToArray());
+            File.Move(partialManifest, manifestPath, overwrite: true);
         }
         catch
         {
@@ -257,12 +365,12 @@ public sealed class SaveImportStore
 
     private static void CopyDirectory(string from, string to)
     {
-        foreach (string path in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        foreach (FileInfo file in SaveBackupStore.EnumerateRegularFiles(from))
         {
-            string target = Path.Combine(to, Path.GetRelativePath(from, path));
+            string target = Path.Combine(to, Path.GetRelativePath(from, file.FullName));
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            File.Copy(path, target);
-            File.SetLastWriteTimeUtc(target, File.GetLastWriteTimeUtc(path));
+            File.Copy(file.FullName, target);
+            File.SetLastWriteTimeUtc(target, file.LastWriteTimeUtc);
         }
     }
 
@@ -285,7 +393,17 @@ public sealed class SaveImportStore
     public void RememberOffer(string account, string fingerprint)
     {
         Directory.CreateDirectory(ImportRoot);
-        File.WriteAllText(OfferPath(account), fingerprint + "\n");
+        string path = OfferPath(account);
+        string partial = path + ".partial";
+        try
+        {
+            File.WriteAllText(partial, fingerprint + "\n");
+            File.Move(partial, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(partial)) File.Delete(partial);
+        }
     }
 
     private string OfferPath(string account)
@@ -318,21 +436,21 @@ public sealed class SaveImportStore
         JsonElement root = manifest.RootElement;
         if (root.GetProperty("format").GetInt32() != 1) throw new InvalidDataException("The save import has an unknown format.");
         if (root.GetProperty("account").GetString() != account) throw new InvalidDataException("The save import is for a different Steam account.");
-        string files = Path.Combine(directory, FilesDirectory);
+        string? files = SaveBackupStore.TryGetRealDirectory(directory, FilesDirectory);
         var listed = new HashSet<string>(StringComparer.Ordinal);
         long newest = 0;
         foreach (JsonElement entry in root.GetProperty("files").EnumerateArray())
         {
             string name = entry.GetProperty("name").GetString() ?? "";
             if (!IsImportable(name) || !listed.Add(name)) throw new InvalidDataException("The save import lists a file it may not contain.");
-            string path = Path.Combine(files, name);
-            if (!File.Exists(path) || new FileInfo(path).Length != entry.GetProperty("size").GetInt64() ||
+            string? path = files == null ? null : SaveBackupStore.TryGetRealFile(files, name);
+            if (path == null || new FileInfo(path).Length != entry.GetProperty("size").GetInt64() ||
                 !Convert.ToHexStringLower(SHA1.HashData(File.ReadAllBytes(path))).Equals(entry.GetProperty("sha1").GetString(), StringComparison.Ordinal))
                 throw new InvalidDataException("A file in the save import does not match its manifest.");
             if (entry.TryGetProperty("time", out JsonElement time)) newest = Math.Max(newest, time.GetInt64());
         }
         if (listed.Count == 0) throw new InvalidDataException("The save import is empty.");
-        int present = Directory.Exists(files) ? Directory.EnumerateFiles(files, "*", SearchOption.AllDirectories).Count() : 0;
+        int present = files != null ? SaveBackupStore.EnumerateRegularFiles(files).Count() : 0;
         if (present != listed.Count) throw new InvalidDataException("The save import contains files its manifest does not list.");
         var (profiles, finishedRuns) = Describe(listed);
         return new PendingSaveImport(directory, account, listed.Count, profiles, finishedRuns,

@@ -10,7 +10,6 @@ public sealed class GameProfileTests
     public void PinsTheFilesTheAppReads()
     {
         var profile = GameProfile.Current;
-        Assert.Equal("0.111.0", profile.Version);
         Assert.Equal(["Sentry.Godot.dll", "Sentry.dll", "sts2.dll"], profile.Inputs.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(["SmartFormat.ZString.dll", "SmartFormat.dll", "Steamworks.NET.dll"], profile.Unchanged.Keys.Order(StringComparer.Ordinal));
         Assert.All(profile.Inputs.Values.Concat(profile.Unchanged.Values), hash => Assert.Equal(64, hash.Length));
@@ -18,6 +17,7 @@ public sealed class GameProfileTests
 
     [Theory]
     [InlineData("adapters/STS2Mobile.Platform.dll")]
+    [InlineData("adapters/STS2Mobile.ModApi.dll")]
     [InlineData("adapters/STS2Mobile.GameAdapters.dll")]
     public void AdaptersNameTheFrameworkVersionTheGameDoes(string resource)
     {
@@ -27,13 +27,6 @@ public sealed class GameProfileTests
         data.Position = 0;
         using var module = ModuleDefinition.ReadModule(data);
         Assert.Equal(9, module.AssemblyReferences.Single(r => r.Name == "System.Runtime").Version.Major);
-    }
-
-    [Fact]
-    public void TheAppLooksForModsInTheOriginalFolder()
-    {
-        // QuickMatch is the one built-in mod, and optional: a build without its files has none.
-        Assert.Empty(BuiltInModInput.InOriginalFolder("/original", """{"mods":[{"id":"QuickMatch","optional":true,"dllSha256":"d","manifestSha256":"m"}]}""", _ => null));
     }
 
     [Fact]

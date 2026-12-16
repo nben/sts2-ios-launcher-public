@@ -8,11 +8,11 @@ namespace STS2Mobile.Steam.Tests;
 public sealed class VersionScreenTests : IDisposable
 {
     private static readonly ulong TestedManifest = GameProfile.Current.Steam!.Manifest;
-    private static readonly BranchBuild BetaNow = new(GameInstaller.BetaBranch, 24724944, TestedManifest);
+    private static readonly BranchBuild BetaNow = new(GameInstaller.BetaBranch, 27301894, TestedManifest);
     private static readonly BranchBuild StableNow = new(GameInstaller.NormalBranch, 23811903, 8653035385353091849);
-    /// <summary>A Stable that has reached the tested build, as the beta will.</summary>
-    private static readonly BranchBuild StableTested = new(GameInstaller.NormalBranch, 24724944, TestedManifest);
-    private static readonly InstalledBuild Beta = new(GameInstaller.BetaBranch, TestedManifest, 24724944, "0.111.0", Tested: true);
+    /// <summary>A Stable on the same tested build as the beta.</summary>
+    private static readonly BranchBuild StableTested = new(GameInstaller.NormalBranch, 27301894, TestedManifest);
+    private static readonly InstalledBuild Beta = new(GameInstaller.BetaBranch, TestedManifest, 27301894, "0.115.0", Tested: true);
     private readonly string _root = Directory.CreateTempSubdirectory("version-screen-").FullName;
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
@@ -23,27 +23,27 @@ public sealed class VersionScreenTests : IDisposable
     private static string[] Labels(VersionScreen screen) => screen.Buttons.Select(button => button.Label).ToArray();
 
     [Fact]
-    public void AnUntestedStableIsNotOffered()
+    public void AnUntestedStableIsOfferedLikeAnUntestedBeta()
     {
         var screen = Screen(Beta);
-        Assert.Equal([VersionScreen.DeleteLabel], Labels(screen));
-        Assert.Equal(new VersionFact("Steam's Stable now", "build 23811903, untested, not offered yet"), screen.Facts.Single(fact => fact.Label == "Steam's Stable now"));
-        Assert.Equal([VersionScreen.SwitchToBetaLabel, VersionScreen.DeleteLabel], Labels(Screen(new InstalledBuild("", 0, 0, "0.99.0", Tested: false))));
+        Assert.Equal([VersionScreen.SwitchToStableLabel, VersionScreen.DeleteLabel], Labels(screen));
+        Assert.Equal(new VersionFact("Steam's Stable now", "build 23811903, untested"), screen.Facts.Single(fact => fact.Label == "Steam's Stable now"));
+        Assert.Equal([VersionScreen.SwitchToStableLabel, VersionScreen.SwitchToBetaLabel, VersionScreen.DeleteLabel], Labels(Screen(new InstalledBuild("", 0, 0, "0.99.0", Tested: false))));
     }
 
     [Fact]
-    public void UpToDateOnBetaOffersStableAndDelete()
+    public void UpToDateOnBetaOffersStableAsSecondaryAndDelete()
     {
         var screen = Screen(Beta, stable: StableTested);
         Assert.False(screen.UpdateAvailable);
         Assert.Equal("Game version", screen.Heading);
         Assert.StartsWith("Up to date with Steam's Beta.", screen.Status);
         Assert.Equal([VersionScreen.SwitchToStableLabel, VersionScreen.DeleteLabel], Labels(screen));
-        Assert.True(screen.Buttons[0].Primary);
+        Assert.False(screen.Buttons[0].Primary);
         Assert.True(screen.Buttons[1].Danger);
-        Assert.Equal(new VersionFact("On this iPhone", "v0.111.0, Beta, tested"), screen.Facts[0]);
-        Assert.Equal(new VersionFact("Steam's Stable now", "build 24724944, v0.111.0, tested, the one on this iPhone"), screen.Facts.Single(fact => fact.Label == "Steam's Stable now"));
-        Assert.Equal(new VersionFact("Steam's Beta now", "build 24724944, v0.111.0, tested, the one on this iPhone"), screen.Facts.Single(fact => fact.Label == "Steam's Beta now"));
+        Assert.Equal(new VersionFact("On this iPhone", "v0.115.0, Beta, tested"), screen.Facts[0]);
+        Assert.Equal(new VersionFact("Steam's Stable now", "build 27301894, v0.115.0, tested, the one on this iPhone"), screen.Facts.Single(fact => fact.Label == "Steam's Stable now"));
+        Assert.Equal(new VersionFact("Steam's Beta now", "build 27301894, v0.115.0, tested, the one on this iPhone"), screen.Facts.Single(fact => fact.Label == "Steam's Beta now"));
     }
 
     [Fact]
@@ -68,6 +68,7 @@ public sealed class VersionScreenTests : IDisposable
         var stable = new InstalledBuild(GameInstaller.NormalBranch, StableNow.ManifestId, StableNow.BuildId, "0.103.2", Tested: false);
         var screen = Screen(stable);
         Assert.Equal([VersionScreen.SwitchToBetaLabel, VersionScreen.DeleteLabel], Labels(screen));
+        Assert.False(screen.Buttons[0].Primary);
         Assert.Equal(GameInstaller.BetaBranch, VersionScreen.BranchOf(VersionAction.SwitchToBeta, stable));
         Assert.Contains("every change the app makes was applied to it", screen.Status);
     }
@@ -130,18 +131,22 @@ public sealed class VersionScreenTests : IDisposable
     [Fact]
     public void ASwitchCopiesTheSavesAsideAndLeavesThemInPlace()
     {
-        Assert.Null(SaveBackup.Copy(_root, GameInstaller.NormalBranch, DateTime.UtcNow));
+        Assert.Null(SaveBackup.Copy(_root, SaveBackup.BeforeSwitchTo(GameInstaller.NormalBranch), DateTime.UtcNow));
         string account = Path.Combine(_root, "steam", "76561190000000000");
         Directory.CreateDirectory(Path.Combine(account, "modded"));
         File.WriteAllText(Path.Combine(account, "profile1.save"), "run");
         File.WriteAllText(Path.Combine(account, "modded", "profile1.save"), "modded run");
 
-        string backup = SaveBackup.Copy(_root, GameInstaller.NormalBranch, new DateTime(2026, 11, 2, 10, 0, 0, DateTimeKind.Utc))!;
+        string backup = SaveBackup.Copy(_root, SaveBackup.BeforeSwitchTo(GameInstaller.NormalBranch), new DateTime(2026, 11, 2, 10, 0, 0, DateTimeKind.Utc))!;
 
         Assert.Equal(Path.Combine(_root, "save-backups", "20261102T100000Z-before-stable"), backup);
         Assert.Equal("run", File.ReadAllText(Path.Combine(backup, "steam", "76561190000000000", "profile1.save")));
         Assert.Equal("modded run", File.ReadAllText(Path.Combine(backup, "steam", "76561190000000000", "modded", "profile1.save")));
         Assert.Equal("run", File.ReadAllText(Path.Combine(account, "profile1.save")));
-        Assert.Throws<IOException>(() => SaveBackup.Copy(_root, GameInstaller.NormalBranch, new DateTime(2026, 11, 2, 10, 0, 0, DateTimeKind.Utc)));
+        string second = SaveBackup.Copy(_root, SaveBackup.BeforeSwitchTo(GameInstaller.NormalBranch), new DateTime(2026, 11, 2, 10, 0, 0, DateTimeKind.Utc))!;
+        Assert.Equal(Path.Combine(_root, "save-backups", "20261102T100000Z-before-stable-2"), second);
+        Assert.Equal("run", File.ReadAllText(Path.Combine(backup, "steam", "76561190000000000", "profile1.save")));
+        Assert.Equal(Path.Combine(_root, "save-backups", "20261102T100000Z-before-unlock-all"),
+            SaveBackup.Copy(_root, SaveBackup.BeforeUnlockAll, new DateTime(2026, 11, 2, 10, 0, 0, DateTimeKind.Utc)));
     }
 }

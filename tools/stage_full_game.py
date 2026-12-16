@@ -12,8 +12,6 @@ from hashing import sha256_file
 from profiles import ASSET_PROFILE
 
 DEPENDENCIES = Path(__file__).resolve().parent / "dependencies.json"
-# The pinned pack's entry count; with the hash pinned, any other count means the directory was misread.
-GAME_PACK_ENTRIES = 12450
 BLOCKED = {
     "HTTPRequest",
     "HTTPClient",
@@ -27,8 +25,10 @@ BLOCKED = {
 }
 
 
-def supported_pack_sha256() -> str:
-    return json.loads(DEPENDENCIES.read_text())["game"]["pack_sha256"]
+def supported_packs() -> dict[str, int]:
+    """Each tested build's pack by its SHA-256, with its entry count: with the hash pinned, any other count means the directory was misread."""
+    spec = json.loads(DEPENDENCIES.read_text())
+    return {profile["pack_sha256"]: profile["pack_entries"] for profile in [spec["game"], *spec["previous_game_profiles"]]}
 
 
 def audit_script(name: str, data: bytes) -> dict:
@@ -61,11 +61,12 @@ def stage(pack: Path, output: Path) -> dict:
     if output.exists() or output.is_relative_to(pack.parent):
         raise ValueError("Use a new directory outside the installed game")
     digest = sha256_file(pack)
-    if digest != supported_pack_sha256():
+    expected_entries = supported_packs().get(digest)
+    if expected_entries is None:
         raise ValueError(f"Unsupported full game pack SHA-256: {digest}")
     with pack.open("rb") as stream:
         entries = read_directory(stream)
-        if len(entries) != GAME_PACK_ENTRIES:
+        if len(entries) != expected_entries:
             raise ValueError("Unsupported pack entry count")
         output.mkdir(parents=True)
         try:

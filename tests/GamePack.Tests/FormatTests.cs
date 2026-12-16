@@ -87,6 +87,60 @@ public sealed class FormatTests : IDisposable
     }
 
     [Theory]
+    [InlineData("negative fileBase")]
+    [InlineData("small fileBase")]
+    [InlineData("past-end fileBase")]
+    [InlineData("negative directory")]
+    [InlineData("small directory")]
+    [InlineData("past-end directory")]
+    [InlineData("negative count")]
+    [InlineData("huge count")]
+    [InlineData("count beyond directory bytes")]
+    [InlineData("truncated entry name")]
+    [InlineData("negative offset")]
+    [InlineData("negative size")]
+    [InlineData("offset overflow")]
+    [InlineData("size overflow")]
+    public void RefusesMalformedOrOverflowingDirectoryBounds(string fault)
+    {
+        string path = WritePack(("a.txt", "hello"u8.ToArray()));
+        byte[] pack = File.ReadAllBytes(path);
+        long directory = BitConverter.ToInt64(pack, 32);
+        int nameLength = BitConverter.ToInt32(pack, (int)directory + 4);
+        long offsetAt = directory + 8 + nameLength;
+
+        void WriteLong(long at, long value) => BitConverter.GetBytes(value).CopyTo(pack, at);
+        void WriteInt(long at, int value) => BitConverter.GetBytes(value).CopyTo(pack, at);
+
+        switch (fault)
+        {
+            case "negative fileBase": WriteLong(24, -1); break;
+            case "small fileBase": WriteLong(24, PackFormat.HeaderSize - 1); break;
+            case "past-end fileBase": WriteLong(24, pack.Length + 1); break;
+            case "negative directory": WriteLong(32, -1); break;
+            case "small directory": WriteLong(32, PackFormat.HeaderSize - 1); break;
+            case "past-end directory": WriteLong(32, pack.Length - 3); break;
+            case "negative count": WriteInt(directory, -1); break;
+            case "huge count": WriteInt(directory, int.MaxValue); break;
+            case "count beyond directory bytes": WriteInt(directory, 2); break;
+            case "truncated entry name": WriteInt(directory + 4, PackFormat.MaxNameLength - 1); break;
+            case "negative offset": WriteLong(offsetAt, -1); break;
+            case "negative size": WriteLong(offsetAt + 8, -1); break;
+            case "offset overflow": WriteLong(offsetAt, long.MaxValue); break;
+            case "size overflow": WriteLong(offsetAt + 8, long.MaxValue); break;
+        }
+        File.WriteAllBytes(path, pack);
+        Assert.Throws<PackException>(() => new PackReader(path).Dispose());
+    }
+
+    [Fact]
+    public void AcceptsEmptyPack()
+    {
+        using var reader = new PackReader(WritePack());
+        Assert.Empty(reader.Entries);
+    }
+
+    [Theory]
     [InlineData(0.1, 0, 300, null)]
     [InlineData(0.3, 4000, 300, 1000L)]
     [InlineData(7.0, 30, 300, null)]

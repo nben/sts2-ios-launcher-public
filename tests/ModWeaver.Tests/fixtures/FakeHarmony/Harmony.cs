@@ -15,12 +15,6 @@ public class HarmonyPatch : Attribute
 [AttributeUsage(AttributeTargets.Method)]
 public class HarmonyPrefix : Attribute;
 
-[AttributeUsage(AttributeTargets.Method)]
-public class HarmonyPostfix : Attribute;
-
-[AttributeUsage(AttributeTargets.Method)]
-public class HarmonyTranspiler : Attribute;
-
 public class Harmony(string id)
 {
     public string Id { get; } = id;

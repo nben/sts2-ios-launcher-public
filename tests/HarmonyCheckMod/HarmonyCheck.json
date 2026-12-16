@@ -1,0 +1,10 @@
+{
+  "id": "HarmonyCheck",
+  "name": "Harmony check",
+  "author": "sts2-ios-launcher",
+  "description": "Logs a line from each kind of Harmony patch at the main menu and in a fight.",
+  "version": "1.0.0",
+  "has_pck": false,
+  "has_dll": true,
+  "affects_gameplay": false
+}

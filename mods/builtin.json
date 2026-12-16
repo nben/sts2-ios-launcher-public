@@ -1,12 +1,3 @@
 {
-  "mods": [
-    {
-      "id": "QuickMatch",
-      "optional": true,
-      "dll": ".tools/builtin-mods/QuickMatch.dll",
-      "manifest": ".tools/builtin-mods/QuickMatch.json",
-      "dllSha256": "66caccccb251a547d9fb0c076664fc4164dc32fc7d30bc7d3b52f6145b3bf055",
-      "manifestSha256": "6042f9e77c6c3028f3da8c9770876d51043c6c50de87c519601a65673e24b62c"
-    }
-  ]
+  "mods": []
 }

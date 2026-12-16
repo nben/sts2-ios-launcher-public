@@ -33,12 +33,12 @@ public sealed record GameProfile(string Version, IReadOnlyDictionary<string, str
     /// <summary>The reporting SDK's assemblies: the patches read which of its types are enums and structs to erase them.</summary>
     public static readonly string[] ReportingAssemblies = ["Sentry.dll", "Sentry.Godot.dll"];
 
-    /// <summary>The newest tested version: the one the Mac tools build and check against.</summary>
+    /// <summary>The newest tested version, the build on Steam's beta.</summary>
     public static GameProfile Current => Known[0];
 
     /// <summary>
-    /// Every version this app has tested, newest first: <c>game</c> in tools/dependencies.json, then any in <c>previous_game_profiles</c>
-    /// (the same shape), so a build that is no longer the newest profile stays tested.
+    /// Every version this app has tested, newest first: <c>game</c> in tools/dependencies.json, the build on Steam's beta, then any in
+    /// <c>previous_game_profiles</c> (the same shape), which holds Steam's Stable when that is a tested build older than the beta.
     /// </summary>
     public static IReadOnlyList<GameProfile> Known { get; } = ReadAll();
 
@@ -96,7 +96,7 @@ public sealed record SteamGameBuild(uint Depot, ulong Manifest, long PeakDiskByt
 /// <summary>Where the macOS depot holds what the app wants, and where each file goes in the game folder, whatever the build.</summary>
 public static class GameLayout
 {
-    /// <summary>The macOS depot: the one the app's game files come from, and whose files the profiles' hashes are of. No other depot's files match them.</summary>
+    /// <summary>The macOS depot: the one the port's inputs come from, and whose files the profiles' hashes are of. No other depot's files match them.</summary>
     public const uint Depot = 2868842;
     public const string ReleaseInfo = "release_info.json";
     private const string DepotResources = "SlayTheSpire2.app/Contents/Resources/";
@@ -104,8 +104,8 @@ public static class GameLayout
 
     /// <summary>
     /// The files to download: the pack, the assemblies the app reads or loads, and <c>release_info.json</c>. The reporting SDK's are optional,
-    /// because Steam's normal version (Stable, build 23811903) has no <c>Sentry.Godot.dll</c>. A profile that pins one makes it required,
-    /// and for any other build the patches say whether the game needed it.
+    /// so an untested build without them still downloads. A profile that pins one makes it required, and for an untested build the patches
+    /// say whether the game needed it.
     /// </summary>
     public static IReadOnlyList<GameLayoutFile> Files { get; } =
     [

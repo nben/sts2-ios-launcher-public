@@ -2,6 +2,8 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <IsTestProject>true</IsTestProject>
+    <!-- MethodDetourTests update this assembly with hot reload, which the runtime allows only when this is set at start. -->
+    <RunSettingsFilePath>$(MSBuildProjectDirectory)/hot-reload.runsettings</RunSettingsFilePath>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Shared/RecordingTransport.cs" Link="Shared/RecordingTransport.cs" />

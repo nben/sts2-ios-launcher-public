@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Launch the app on the iPhone 18 Pro simulator, wait for a line in its log, and leave it running. One command per state.
+# Launch the app on the simulator (the iPhone 11 Pro, or the iPhone 18 Pro when there is none), wait for a line in its log, and leave it
+# running. One command per state.
 # It kills a run already there, so not while someone is testing on it. Install with scripts/simulator.sh first.
 #
 #   scripts/simulator-run.sh <name> <button labels to press, separated by |, or -> <regex to wait for> <timeout s> [ENV=VALUE ...]

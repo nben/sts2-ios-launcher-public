@@ -25,9 +25,19 @@ public sealed partial class PhoneGraphics : Node
     private static readonly string[] PresetChoices = ["Off", "Balanced", "Maximum"];
     private static readonly string[] PresetChoicesWithCustom = [.. PresetChoices, "Custom"];
     private static readonly string[] ResolutionChoices = ["100%", "83%", "67%"];
+    private static readonly string[] ScreenFitChoices = ["Safe Area", "Full Screen"];
     private static readonly string[] OffOn = ["Off", "On"];
     private readonly HashSet<int> _touches = new();
     private readonly List<PhoneOptionPaginator> _rows = new();
+    private readonly PortraitLayout _portraitLayout = new();
+    private readonly PhoneTouchCards _touchCards = new();
+    private readonly PhoneTouchScroll _touchScroll = new();
+    private readonly PhoneHoverTips _hoverTips = new();
+    private readonly PhoneCardRewardChoice _cardRewardChoice = new();
+    private readonly PhoneRewardTapGuard _rewardTapGuard = new();
+    private readonly PhoneChoiceConfirm _choiceConfirm = new();
+    private readonly PhoneHaptics _haptics = new();
+    private readonly InspectRelicPaging _relicPaging = new();
     private readonly long _origin = Stopwatch.GetTimestamp();
     private PhoneGraphicsSettings _settings = PhoneGraphicsSettings.Default;
     private string _path = "";
@@ -36,6 +46,13 @@ public sealed partial class PhoneGraphics : Node
     private bool _gameRunning;
     private bool _focused = true;
     private MegaRichTextLabel? _resolutionLabel;
+    private NSettingsPanel? _activeGraphicsPanel;
+    private Control? _portraitDefaultRow;
+    private Control? _portraitDefaultDivider;
+    private Control? _screenFitRow;
+    private Control? _screenFitDivider;
+    private Control? _potionPopup;
+    private bool _disabled;
 
     public override void _Ready()
     {
@@ -43,11 +60,18 @@ public sealed partial class PhoneGraphics : Node
         try
         {
             _path = ProjectSettings.GlobalizePath(SettingsPath);
-            _settings = PhoneGraphicsSettings.Load(_path);
+            _settings = PhoneGraphicsSettings.Load(_path).NormalizeForGameLaunch();
+            SafeAreaCanvas.SetScreenFit(_settings.ScreenFit);
+            PhoneHaptics.Enabled = _settings.HapticsEnabled;
             _appliedFactor = DevicePower.RenderScale();
             GD.Print("Phone graphics: ", _settings.Describe(_appliedFactor));
             GetTree().Root.WindowInput += OnWindowInput;
             GetTree().NodeAdded += OnNodeAdded;
+            _touchCards.Attach(GetTree());
+            _touchScroll.Attach(GetTree());
+            _cardRewardChoice.TouchPressed += _touchScroll.OnRewardPressed;
+            _choiceConfirm.TouchPressed += _touchScroll.OnRewardPressed;
+            GetTree().ProcessFrame += OnTouchFrame;
         }
         catch (Exception error)
         {
@@ -55,21 +79,63 @@ public sealed partial class PhoneGraphics : Node
         }
     }
 
+    public override void _ExitTree() => Detach();
+
+    private void Detach()
+    {
+        _portraitLayout.Detach();
+        _touchCards.Detach();
+        _cardRewardChoice.TouchPressed -= _touchScroll.OnRewardPressed;
+        _choiceConfirm.TouchPressed -= _touchScroll.OnRewardPressed;
+        _touchScroll.Detach();
+        _haptics.Detach();
+        if (GetTree() is { } tree)
+        {
+            if (IsInstanceValid(tree.Root)) tree.Root.WindowInput -= OnWindowInput;
+            tree.NodeAdded -= OnNodeAdded;
+            tree.ProcessFrame -= OnTouchFrame;
+        }
+    }
+
+    // Hand cards, hover tips, card reward choice, the reward tap guard, confirmed choices and relic paging run in both orientations.
+    private void OnTouchFrame()
+    {
+        if (!_gameRunning) return;
+        SceneTree tree = GetTree();
+        _touchCards.OnProcessFrame(tree);
+        _hoverTips.OnProcessFrame(tree);
+        _cardRewardChoice.OnProcessFrame();
+        _rewardTapGuard.OnProcessFrame();
+        _choiceConfirm.OnProcessFrame();
+        _relicPaging.OnProcessFrame();
+        _touchCards.SetHandHiddenBehindRewards(_rewardTapGuard.HasVisibleScreen || _cardRewardChoice.HasVisibleScreen);
+    }
+
     /// <summary>Called once the real game has started and its settings save is loaded.</summary>
     public void GameStarted()
     {
+        if (_disabled) return;
         try
         {
-            // The imported desktop settings say 2x MSAA, but the game only applies MSAA when the row is
-            // changed, never at launch, so the phone has always drawn without it. Make the row say so
-            // once; a later choice by the player is kept.
-            if (!_settings.MsaaCleared)
-            {
-                SaveManager.Instance.SettingsSave.Msaa = 0;
-                SaveManager.Instance.SaveSettings();
-                Store(_settings with { MsaaCleared = true });
-            }
+            // Reload from disk so changes made on the launcher's Settings screen after _Ready() take effect
+            // rather than being overwritten. The imported desktop settings say 2x MSAA, which the phone never
+            // applies at launch, so clear that row once while preserving any later player choice.
+            PhoneGraphicsSettings previous = _settings;
+            _settings = PhoneGraphicsSettings.PrepareForGameStart(
+                _path,
+                () =>
+                {
+                    SaveManager.Instance.SettingsSave.Msaa = 0;
+                    SaveManager.Instance.SaveSettings();
+                },
+                error => GD.PushError("Phone graphics not saved: " + error.Message));
+            SafeAreaCanvas.SetScreenFit(_settings.ScreenFit);
+            PhoneHaptics.Enabled = _settings.HapticsEnabled;
+            if (_settings != previous) GD.Print("Phone graphics: ", _settings.Describe(_appliedFactor));
             _gameRunning = true;
+            _portraitLayout.Attach(GetTree(), _settings.StartInPortrait);
+            _portraitLayout.SyncLandscapeCanvas();
+            _portraitLayout.ApplyImmediate();
         }
         catch (Exception error)
         {
@@ -102,11 +168,14 @@ public sealed partial class PhoneGraphics : Node
         {
             _focused = true;
             _lastTouch = Now();
+            _portraitLayout.SyncLandscapeCanvas();
         }
     }
 
     private void OnWindowInput(InputEvent input)
     {
+        _choiceConfirm.OnWindowInput(input);
+        _cardRewardChoice.OnWindowInput(input);
         if (input is InputEventScreenTouch touch)
         {
             if (touch.Pressed) _touches.Add(touch.Index);
@@ -118,8 +187,35 @@ public sealed partial class PhoneGraphics : Node
 
     private void OnNodeAdded(Node node)
     {
+        if (node is Control selection && selection.GetType().BaseType?.Name == "NCardGridSelectionScreen")
+            selection.Connect(Node.SignalName.Ready, Callable.From(() => PhoneSelectionCount.Attach(selection)), (uint)ConnectFlags.OneShot);
+        if (node is Control rewards && rewards.GetType().Name == "NRewardsScreen")
+            rewards.Connect(Node.SignalName.Ready, Callable.From(() => PhoneRewardTapGuard.LabelSkipRewards(rewards)), (uint)ConnectFlags.OneShot);
+        if (node is Control popup && popup.GetType().FullName == "MegaCrit.Sts2.Core.Nodes.Potions.NPotionPopup")
+        {
+            _potionPopup = popup;
+            popup.TreeExiting += () => { if (_potionPopup == popup) _potionPopup = null; };
+        }
+        _choiceConfirm.OnNodeAdded(node);
+        _cardRewardChoice.OnNodeAdded(node);
+        _haptics.OnNodeAdded(node);
+        _rewardTapGuard.OnNodeAdded(node);
+        _relicPaging.OnNodeAdded(node);
         if (node is NSettingsScreen screen)
             screen.Connect(Node.SignalName.Ready, Callable.From(() => AddRows(screen)), (uint)ConnectFlags.OneShot);
+    }
+
+    public override void _Input(InputEvent input)
+    {
+        // The game closes the popup on an outside release. Keep its matching press off the loot underneath.
+        if (_potionPopup is { } popup && input is InputEventMouseButton
+            { Pressed: true, ButtonIndex: MouseButton.Left } mouse && mouse.Device == InputEvent.DeviceIdEmulation &&
+            popup.IsVisibleInTree() && !new Rect2(Vector2.Zero, popup.Size).HasPoint(popup.GetLocalMousePosition()))
+        {
+            popup.GetViewport().SetInputAsHandled();
+            return;
+        }
+        _touchCards.OnInput(GetViewport(), input);
     }
 
     private void AddRows(NSettingsScreen screen)
@@ -129,20 +225,65 @@ public sealed partial class PhoneGraphics : Node
             var panel = screen.GetNode<NSettingsPanel>("%GraphicsSettings");
             VBoxContainer content = panel.Content;
             foreach (string name in DesktopRows)
-                if (content.GetNodeOrNull<CanvasItem>(name) is { } row) row.Visible = false;
+            {
+                if (content.GetNodeOrNull<CanvasItem>(name) is not { } row) continue;
+                row.Visible = false;
+                // A row's dropdown is drawn by the panel over the row while the row's anchor is shown, so hiding
+                // only the row would leave it over the first row shown.
+                foreach (Node child in row.GetChildren())
+                    if (child is CanvasItem anchor && child.GetType().Name == "NDropdownPositioner") anchor.Visible = false;
+            }
             var template = content.GetNode<Control>("Msaa");
             var divider = content.GetNode<Control>("Line6");
             int index = divider.GetIndex() + 1;
             _rows.RemoveAll(row => !IsInstanceValid(row));
+            _activeGraphicsPanel = panel;
+            index = AddRow(content, template, divider, index, "Portrait Mode", () => OffOn,
+                () => _settings.PortraitMode ? 1 : 0,
+                choice =>
+                {
+                    Store(_settings.WithPortraitMode(choice == 1));
+                    RefreshOrientationRows();
+                    _hoverTips.Release();
+                    _portraitLayout.Apply(GetTree(), _settings.PortraitMode);
+                },
+                out _, out _, out _, subtitle: "Off keeps the game in landscape. On switches to portrait now.");
+            index = AddRow(content, template, divider, index, "Set Portrait as Default", () => OffOn,
+                () => _settings.PortraitDefault ? 1 : 0,
+                choice => Store(_settings.WithPortraitDefault(choice == 1)),
+                out _, out _portraitDefaultRow, out _portraitDefaultDivider,
+                indentLeft: 44, subtitle: "Launch directly in Portrait when opening the game.");
+            index = AddRow(content, template, divider, index, "Screen Fit", () => ScreenFitChoices,
+                () => _settings.ScreenFit == ScreenFit.FullScreen ? 1 : 0,
+                choice =>
+                {
+                    ScreenFit fit = choice == 1 ? ScreenFit.FullScreen : ScreenFit.SafeArea;
+                    Store(_settings with { ScreenFit = fit });
+                    _portraitLayout.ApplyScreenFit(fit);
+                    PhoneHaptics.Selection();
+                },
+                out _, out _screenFitRow, out _screenFitDivider,
+                subtitle: "Landscape only. Safe Area clears the notch; Full Screen fills the display.");
+            index = AddRow(content, template, divider, index, "In-Game Haptics", () => OffOn,
+                () => _settings.HapticsEnabled ? 1 : 0,
+                choice =>
+                {
+                    Store(_settings with { HapticsEnabled = choice == 1 });
+                    PhoneHaptics.Selection();
+                },
+                out _, out _, out _,
+                subtitle: "Taptic feedback for cards, choices, purchases, and the map.");
             index = AddRow(content, template, divider, index, "Battery Saver",
                 () => _settings.Preset == BatteryPreset.Custom ? PresetChoicesWithCustom : PresetChoices,
-                () => (int)_settings.Preset, choice => Store(_settings.WithPreset((BatteryPreset)choice)), out _);
+                () => (int)_settings.Preset, choice => Store(_settings.WithPreset((BatteryPreset)choice)), out _, out _, out _);
             index = AddRow(content, template, divider, index, ResolutionTitle(), () => ResolutionChoices,
-                () => (int)_settings.Resolution, choice => Store(_settings with { Resolution = (RenderResolution)choice }), out _resolutionLabel);
+                () => (int)_settings.Resolution, choice => Store(_settings with { Resolution = (RenderResolution)choice }), out _resolutionLabel, out _, out _);
             index = AddRow(content, template, divider, index, "Lower FPS When Idle", () => OffOn,
-                () => _settings.LowerIdleFrameRate ? 1 : 0, choice => Store(_settings with { LowerIdleFrameRate = choice == 1 }), out _);
+                () => _settings.LowerIdleFrameRate ? 1 : 0, choice => Store(_settings with { LowerIdleFrameRate = choice == 1 }), out _, out _, out _);
             AddRow(content, template, divider, index, "Cool Down When Hot", () => OffOn,
-                () => _settings.CoolDownWhenHot ? 1 : 0, choice => Store(_settings with { CoolDownWhenHot = choice == 1 }), out _);
+                () => _settings.CoolDownWhenHot ? 1 : 0, choice => Store(_settings with { CoolDownWhenHot = choice == 1 }), out _, out _, out _);
+            RefreshOrientationRows();
+            _portraitLayout.ApplyImmediate();
             // The panel sizes its scroll area and builds controller navigation in its own _Ready.
             panel.Call(NSettingsPanel.MethodName.RefreshSize);
             panel.Call(NSettingsPanel.MethodName.UpdateNavigation);
@@ -154,15 +295,80 @@ public sealed partial class PhoneGraphics : Node
         }
     }
 
-    private int AddRow(VBoxContainer content, Control template, Control divider, int index, string title, Func<string[]> choices,
-        Func<int> read, Action<int> write, out MegaRichTextLabel label)
+    private void RefreshOrientationRows()
     {
-        var row = new MarginContainer { Name = "Phone" + title.Replace(" ", ""), CustomMinimumSize = template.CustomMinimumSize };
+        bool portrait = _settings.PortraitMode;
+        if (_portraitDefaultRow != null && IsInstanceValid(_portraitDefaultRow)) _portraitDefaultRow.Visible = portrait;
+        if (_portraitDefaultDivider != null && IsInstanceValid(_portraitDefaultDivider)) _portraitDefaultDivider.Visible = portrait;
+        if (_screenFitRow != null && IsInstanceValid(_screenFitRow)) _screenFitRow.Visible = !portrait;
+        if (_screenFitDivider != null && IsInstanceValid(_screenFitDivider)) _screenFitDivider.Visible = !portrait;
+        if (_activeGraphicsPanel != null && IsInstanceValid(_activeGraphicsPanel) && _activeGraphicsPanel.IsNodeReady())
+        {
+            _activeGraphicsPanel.Call(NSettingsPanel.MethodName.RefreshSize);
+            _activeGraphicsPanel.Call(NSettingsPanel.MethodName.UpdateNavigation);
+        }
+    }
+
+    private int AddRow(VBoxContainer content, Control template, Control divider, int index, string title, Func<string[]> choices,
+        Func<int> read, Action<int> write, out MegaRichTextLabel label, out Control rowNode, out Control lineNode,
+        int indentLeft = 0, string? subtitle = null)
+    {
+        var row = new MarginContainer
+        {
+            Name = "Phone" + title.Replace(" ", ""),
+            CustomMinimumSize = subtitle == null
+                ? template.CustomMinimumSize
+                : new Vector2(template.CustomMinimumSize.X, Math.Max(template.CustomMinimumSize.Y, 96f)),
+        };
         foreach (string side in new[] { "left", "top", "right", "bottom" })
-            row.AddThemeConstantOverride("margin_" + side, template.GetThemeConstant("margin_" + side));
+        {
+            int margin = template.GetThemeConstant("margin_" + side) + (side == "left" ? indentLeft : 0);
+            if (subtitle != null && side is "top" or "bottom") margin += 10;
+            row.AddThemeConstantOverride("margin_" + side, margin);
+        }
         label = (MegaRichTextLabel)template.GetNode<MegaRichTextLabel>("Label").Duplicate();
         label.Text = title;
-        row.AddChild(label);
+        if (subtitle == null)
+        {
+            row.AddChild(label);
+        }
+        else
+        {
+            label.CustomMinimumSize = new Vector2(0f, 38f);
+            var textMargin = new MarginContainer
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            textMargin.AddThemeConstantOverride("margin_right", 344);
+            var textStack = new VBoxContainer
+            {
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                SizeFlagsVertical = Control.SizeFlags.ShrinkCenter,
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            textStack.AddThemeConstantOverride("separation", 4);
+            textStack.AddChild(label);
+            var sub = new Label
+            {
+                Name = "Subtitle",
+                Text = subtitle,
+                AutowrapMode = TextServer.AutowrapMode.WordSmart,
+                SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+                CustomMinimumSize = new Vector2(1f, 0f),
+                MouseFilter = Control.MouseFilterEnum.Ignore,
+            };
+            sub.AddThemeColorOverride("font_color", new Color(0.66f, 0.75f, 0.80f, 1f));
+            sub.AddThemeColorOverride("font_outline_color", new Color(0f, 0f, 0f, 0.45f));
+            sub.AddThemeConstantOverride("outline_size", 6);
+            sub.AddThemeFontSizeOverride("font_size", 25);
+            if (label.GetThemeFont("normal_font") is { } font)
+                sub.AddThemeFontOverride("font", font);
+            textStack.AddChild(sub);
+            textMargin.AddChild(textStack);
+            row.AddChild(textMargin);
+        }
         var paginator = PhoneOptionPaginator.Create(choices, read, write);
         row.AddChild(paginator);
         _rows.Add(paginator);
@@ -171,6 +377,8 @@ public sealed partial class PhoneGraphics : Node
         var line = (Control)divider.Duplicate();
         content.AddChild(line);
         content.MoveChild(line, index + 1);
+        rowNode = row;
+        lineNode = line;
         return index + 2;
     }
 
@@ -178,6 +386,7 @@ public sealed partial class PhoneGraphics : Node
     {
         if (settings == _settings) return;
         _settings = settings;
+        PhoneHaptics.Enabled = _settings.HapticsEnabled;
         try
         {
             _settings.Save(_path);
@@ -187,7 +396,7 @@ public sealed partial class PhoneGraphics : Node
             GD.PushError("Phone graphics not saved: " + error.Message);
         }
         GD.Print("Phone graphics: ", _settings.Describe(_appliedFactor));
-        // A preset moves several rows at once; show every row as it now stands.
+        // A preset moves several rows at once; show every row's current value.
         foreach (PhoneOptionPaginator row in _rows)
             if (IsInstanceValid(row) && row.IsInsideTree()) row.SetFromSettings();
         if (_resolutionLabel != null && IsInstanceValid(_resolutionLabel)) _resolutionLabel.Text = ResolutionTitle();
@@ -202,7 +411,9 @@ public sealed partial class PhoneGraphics : Node
     private void Disable(Exception error)
     {
         GD.PushError("Phone graphics disabled: " + error.GetType().Name + ": " + error.Message);
+        _disabled = true;
         _gameRunning = false;
         SetProcess(false);
+        Detach();
     }
 }

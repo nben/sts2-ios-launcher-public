@@ -63,11 +63,18 @@
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$(_RemovedAssemblies.Contains(';%(Filename);')) And '%(Extension)' == '.dll'" />
     </ItemGroup>
   </Target>
+  <!-- The bundler names each embedded assembly's C variable after its file, and 0Harmony.dll gives "0Harmony_dll", which is not
+       a C identifier. Only the variable is renamed: the assembly is still registered as 0Harmony.dll. -->
+  <Target Name="NameEmbeddedHarmony" AfterTargets="_GenerateBundle" Condition="'$(UseMonoRuntime)' == 'true'">
+    <Exec Command="sed -i '' -e 's/\([ &amp;]\)0Harmony_dll/\1_0Harmony_dll/g' &quot;$(BundleOutputDirectory)$(BundleSourceFile)&quot;" />
+  </Target>
   <Target Name="InterpretGameAssemblies" BeforeTargets="_AppleAotCompile" Condition="'$(UseMonoRuntime)' == 'true'">
     <ItemGroup>
       <_AssembliesToBundleInternal>
         <!-- They use the game, whose assemblies are absent at build time and change with every game build. An AOT module whose dependency is missing or changed is unusable (aot-runtime.c:331, 338). -->
         <_InternalForceInterpret Condition="'%(Filename)' == 'STS2Mobile.GameHost' Or '%(Filename)' == 'STS2Mobile.GameAdapters'">true</_InternalForceInterpret>
+        <!-- Harmony's code generation and MonoMod are proven only under Mono's interpreter, and they run once, at start-up. -->
+        <_InternalForceInterpret Condition="'%(Filename)' == '0Harmony'">true</_InternalForceInterpret>
       </_AssembliesToBundleInternal>
     </ItemGroup>
   </Target>

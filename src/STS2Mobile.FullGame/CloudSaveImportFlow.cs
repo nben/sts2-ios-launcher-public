@@ -12,191 +12,254 @@ using STS2Mobile.Steam.Cloud;
 namespace STS2Mobile.FullGame;
 
 /// <summary>
-/// Offers the signed-in player's Steam Cloud saves on the launcher view before the game starts, when this iPhone has none of its own, and
-/// gets them when the player asks on the cloud saves screen, so the game only ever reads one consistent set of saves. Sending is
-/// <see cref="CloudSaveSendFlow"/>'s. Any failure leaves the saves on this iPhone as they were.
+/// Offers the signed-in player's Steam Cloud saves before the game starts when this device has none of its own,
+/// and downloads them incrementally when requested on the Cloud saves screen. Unchanged local files are reused
+/// by SHA-1 so large run histories do not re-download from scratch. Any failure leaves local saves untouched.
 /// </summary>
 public sealed class CloudSaveImportFlow
 {
     private readonly LauncherView _view;
     private readonly SteamLoginSession _login;
-    private TaskCompletionSource<bool>? _choice;
 
     public CloudSaveImportFlow(LauncherView view, SteamLoginSession login)
     {
         _view = view;
         _login = login;
-        _view.ChoiceMade += answer => _choice?.TrySetResult(answer);
     }
 
-    /// <summary>
-    /// If verified saves were copied to this iPhone for this account, asks whether to use them;
-    /// otherwise offers the account's Steam Cloud saves, only when this iPhone has no saves of the account's yet. With
-    /// saves here, Get and Send are on the cloud saves screen, so Play never asks about them.
-    /// </summary>
     public async Task OfferAsync(CancellationToken attempt)
     {
-        var imports = new SaveImportStore(ProjectSettings.GlobalizePath("user://"));
+        string userRoot = ProjectSettings.GlobalizePath("user://");
+        var imports = new SaveImportStore(userRoot);
+        string account = _login.SteamId.ToString();
+        string device = LauncherTheme.DeviceNoun();
         PendingSaveImport? pending;
-        try { pending = imports.FindPending(_login.SteamId.ToString()); }
+        try { pending = await Task.Run(() => imports.FindPending(account), attempt); }
         catch (Exception error) when (error is InvalidDataException or IOException or System.Text.Json.JsonException or KeyNotFoundException or InvalidOperationException)
         {
             GD.PushError("Staged save import rejected: " + error.Message);
-            await AskAsync("Saves were copied to this iPhone but could not be verified, so they will not be used.\nThe saves already on this iPhone are unchanged.",
+            await AskAsync($"Saves were copied to this {device} but could not be verified, so they will not be used.\nThe saves already on this {device} are unchanged.",
                 "Continue", null, attempt);
             return;
         }
         if (pending == null)
         {
             bool hasSaves;
-            try { hasSaves = imports.HasSaves(_login.SteamId.ToString()); }
+            try { hasSaves = await Task.Run(() => imports.HasSaves(account), attempt); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                GD.PushError("Could not tell whether this iPhone has saves, so Steam Cloud's are not offered: " + error.Message);
+                GD.PushError("Could not tell whether this device has saves, so Steam Cloud's are not offered: " + error.Message);
                 return;
             }
-            if (hasSaves) GD.Print("Steam Cloud saves not offered: this iPhone has saves. Get and Send are on the cloud saves screen.");
-            else await DownloadAsync(imports, onRequest: false, attempt);
+            if (hasSaves) GD.Print("Steam Cloud saves not offered: this device has saves. Get and Send are on the Cloud saves screen.");
+            else
+            {
+                _view.ShowProgress("Checking Steam Cloud for saves...", -1, canGoBack: true);
+                await DownloadAsync(imports, onRequest: false, attempt);
+            }
             return;
         }
-        string found = $"Steam Cloud saves are ready on this iPhone: {pending.Profiles} profiles, {pending.FinishedRuns} finished runs"
+        string found = $"Steam Cloud saves are ready on this {device}: {pending.Profiles} profiles, {pending.FinishedRuns} finished runs"
             + (pending.LastChangedUtc is { } changed ? $", last played {changed:yyyy-MM-dd}." : ".")
-            + "\nUsing them replaces the saves on this iPhone. Those are kept in a backup, not deleted.";
-        if (await AskAsync(found, "Use my Steam Cloud saves", "Keep the saves on this iPhone", attempt))
+            + $"\nUsing them replaces the saves on this {device}. Previous saves are kept in a backup.";
+        if (await AskAsync(found, "Use my Steam Cloud saves", $"Keep the saves on this {device}", attempt))
         {
-            string backup = imports.Apply(pending, DateTime.UtcNow);
+            string backup = await Task.Run(() => imports.Apply(pending, DateTime.UtcNow), attempt);
             GD.Print("Save import applied: ", pending.Files, " files; previous saves moved to ", Path.GetFileName(backup));
         }
         else
         {
-            imports.Decline(pending);
-            GD.Print("Save import declined; the saves on this iPhone are unchanged.");
+            await Task.Run(() => imports.Decline(pending), attempt);
+            GD.Print("Save import declined; the saves on this device are unchanged.");
         }
     }
 
-    /// <summary>
-    /// The player asked for the Steam Cloud's saves. Returns how it ended, as a notice when saves were or were not downloaded, otherwise
-    /// as a sentence (nothing there, or the player kept the saves here).
-    /// </summary>
     public async Task<(Notice? Result, string? Status)> GetAsync(CancellationToken attempt)
     {
-        _view.ShowProgress("Asking Steam Cloud which saves it has...", -1, canGoBack: true);
+        _view.ShowProgress("Checking Steam Cloud for saves...", -1, canGoBack: true);
         var imports = new SaveImportStore(ProjectSettings.GlobalizePath("user://"));
         return await DownloadAsync(imports, onRequest: true, attempt);
     }
 
     private const string Downloaded = "Saves downloaded";
     private const string NotDownloaded = "Saves not downloaded";
+    private const string Unchanged = "Your local saves were not changed.";
 
-    private const string Unchanged = "Nothing changed: the saves on this iPhone are as they were.";
-
-    /// <summary>
-    /// Nothing to download, but with mods on the game reads its own copy of the saves (<c>modded/</c>), which it fills only on the first modded
-    /// launch: a Get makes that copy the same as Steam Cloud's too.
-    /// </summary>
     private static Notice InSyncResult(SaveImportStore imports, string account)
     {
-        const string Same = "The saves on this iPhone are the same as Steam Cloud's, so nothing was downloaded.";
+        const string Same = "Your local saves already match Steam Cloud, so nothing needed to be downloaded.";
         try
         {
-            if (imports.ModdedMatchesSynced(account)) return Notice.Success("Nothing to download", Same);
+            if (imports.ModdedMatchesSynced(account)) return Notice.Success("Already up to date", Same);
             string? backup = imports.CopySyncedToModded(account, DateTime.UtcNow);
-            GD.Print("Steam Cloud saves already here; copied to the saves used with mods on", backup != null ? "; previous ones kept in " + Path.GetFileName(backup) : "", ".");
-            return Notice.Success("Saves for mods updated", Same + " The saves the game uses with mods on are now the same too; the ones they replace are kept in a backup.");
+            GD.Print("Steam Cloud saves already here; copied to modded saves", backup != null ? "; previous ones kept in " + Path.GetFileName(backup) : "", ".");
+            return Notice.Success("Modded saves updated", Same + " Your modded saves were updated to match, and the previous modded saves were backed up.");
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            GD.PushError("The saves could not be copied to the saves used with mods on: " + error.Message);
-            return Notice.Failure("Saves for mods not updated", Same + " The saves the game uses with mods on could not be updated (" + error.GetType().Name + ").");
+            GD.PushError("The saves could not be copied to modded saves: " + error.Message);
+            return Notice.Failure("Modded saves not updated", Same + " The modded saves folder could not be updated (" + error.GetType().Name + ").");
         }
     }
 
-    /// <summary>
-    /// Lists the cloud's saves, asks, then downloads and applies them. Offered before play, it asks once for each state of the cloud: after an
-    /// answer it asks again only when the cloud has changed, for example after play on a computer. Asked for, it always asks. Returns what to
-    /// tell the player when they asked, or null.
-    /// </summary>
     private async Task<(Notice? Result, string? Status)> DownloadAsync(SaveImportStore imports, bool onRequest, CancellationToken attempt)
     {
         string account = _login.SteamId.ToString();
-        using var cloud = new CloudClient(_login.Connection, GodotSteamLogger.Instance);
-        var downloader = new CloudSaveDownloader(cloud);
-        List<CloudFileInfo> saves;
-        try { saves = (await downloader.ListAsync(attempt)).Where(file => SaveImportStore.IsImportable(file.Name)).ToList(); }
-        catch (Exception error) when (error is not OperationCanceledException)
-        {
-            GD.PushError("Steam Cloud saves could not be listed: " + error.GetType().Name + ": " + error.Message);
-            return onRequest ? (Notice.Failure(NotDownloaded, $"Steam Cloud's saves could not be listed ({error.GetType().Name}). Check the connection and try again. {Unchanged}"), null) : default;
-        }
-        if (saves.Count == 0) return onRequest ? (null, "Steam Cloud has no saves for this account yet. " + Unchanged) : default;
-        string fingerprint = SaveImportStore.Fingerprint(saves.Select(file => (file.Name, file.Sha1Hex)));
-        if (!onRequest && imports.WasOffered(account, fingerprint)) return default;
-        var (profiles, finishedRuns) = SaveImportStore.Describe(saves.Select(file => file.Name));
-        string question = $"Your Steam Cloud has saves for this account: {profiles} profiles, {finishedRuns} finished runs, "
-            + $"last played {saves.Max(file => file.Timestamp).UtcDateTime:yyyy-MM-dd}.\n"
-            + "Download them and use them on this iPhone? The saves on this iPhone now are kept in a backup, not deleted.";
-        // Asked for, the question stands under the table of both sides, as Send's does.
-        CloudSaveComparison? comparison = null;
-        if (onRequest)
-        {
-            try { comparison = CloudSaveComparison.Compare(imports.ListSaves(account), saves.Select(file => new SaveFileState(file.Name, file.Sha1Hex, file.Size, file.Timestamp))); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
-            {
-                GD.PushError("The saves could not be compared, so the question is asked without the table: " + error.Message);
-            }
-            if (comparison is { InSync: true })
-                return (InSyncResult(imports, account), null);
-            if (comparison is { NewerHere: > 0 } or { OnlyHere: > 0 })
-                question += $"\nThis iPhone has {comparison.NewerHere + comparison.OnlyHere} files that are newer or not on Steam Cloud. Send them first to keep them there.";
-        }
-        if (!await AskAsync(question, "Download my Steam Cloud saves", "Keep the saves on this iPhone", attempt, onRequest ? "Cloud saves" : null, comparison))
-        {
-            imports.RememberOffer(account, fingerprint);
-            GD.Print("Steam Cloud saves declined; the saves on this iPhone are unchanged.");
-            return (null, Unchanged);
-        }
-        _view.ShowWorking($"Downloading your Steam Cloud saves: 0 of {saves.Count} files.");
-        var progress = new Progress<int>(done => _view.ShowWorking($"Downloading your Steam Cloud saves: {done} of {saves.Count} files."));
-        string? staged = null;
-        bool applied = false;
+        var connection = _login.Connection;
+        connection.SuspendIdleTimeout();
         try
         {
-            var downloaded = await downloader.DownloadAsync(saves, progress, attempt);
-            staged = imports.Stage(account, downloaded.Select(file => new StagedSave(file.Name, file.Content, file.Sha1Hex, file.Timestamp.ToUnixTimeSeconds())).ToList(),
-                "Steam Cloud download on this iPhone", DateTime.UtcNow);
-            PendingSaveImport pending = imports.FindPending(account) is { } found && found.Directory == staged
-                ? found : throw new InvalidDataException("The downloaded saves were not found after staging.");
-            string backup = imports.Apply(pending, DateTime.UtcNow);
-            applied = true;
-            GD.Print("Steam Cloud saves downloaded and applied: ", pending.Files, " files; previous saves moved to ", Path.GetFileName(backup));
-            imports.RememberOffer(account, fingerprint);
-            return (Notice.Success(Downloaded, $"Your Steam Cloud saves are on this iPhone: {pending.Files} files. The saves it had before are kept in a backup."), null);
-        }
-        catch (Exception error) when (error is not OperationCanceledException)
-        {
-            if (applied)
+            using var cloud = new CloudClient(connection, GodotSteamLogger.Instance);
+            var downloader = new CloudSaveDownloader(cloud);
+            List<CloudFileInfo> saves;
+            try
             {
-                // The saves are in place; only remembering the answer failed, so the offer comes back once.
-                GD.PushError("Steam Cloud saves applied, but the answer could not be remembered: " + error.Message);
-                return (Notice.Success(Downloaded, "Your Steam Cloud saves are on this iPhone. The saves it had before are kept in a backup."), null);
+                var all = await Task.Run(() => downloader.ListAsync(attempt, retry: onRequest), attempt).WaitAsync(attempt);
+                saves = all.Where(file => SaveImportStore.IsImportable(file.Name)).ToList();
             }
-            GD.PushError("Steam Cloud saves could not be downloaded: " + error.GetType().Name + ": " + error.Message);
-            try { if (staged != null && Directory.Exists(staged)) Directory.Delete(staged, recursive: true); }
-            catch (IOException cleanup) { GD.PushError("The unused download could not be removed: " + cleanup.Message); }
-            if (onRequest) return (Notice.Failure(NotDownloaded, $"Your Steam Cloud saves could not be downloaded ({error.GetType().Name}). Check the connection and try again. {Unchanged}"), null);
-            await AskAsync("Your Steam Cloud saves could not be downloaded, so the saves on this iPhone are unchanged.\nThe game starts with them; it offers the download again next time.",
-                "Continue", null, attempt);
-            return default;
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                GD.PushError("Steam Cloud saves could not be listed: " + error.GetType().Name + ": " + error.Message);
+                return onRequest
+                    ? (Notice.Failure(NotDownloaded, CloudDiagnostics.Describe(error, "listing", LauncherTheme.DeviceNoun()) + " " + Unchanged), null)
+                    : default;
+            }
+            if (saves.Count == 0)
+                return onRequest
+                    ? (Notice.Success("No cloud saves found", "Steam Cloud has no saves for this account yet. " + Unchanged), null)
+                    : default;
+
+            string fingerprint = SaveImportStore.Fingerprint(saves.Select(file => (file.Name, file.Sha1Hex)));
+            if (!onRequest && imports.WasOffered(account, fingerprint)) return default;
+
+            IReadOnlyList<SaveFileState> local = [];
+            CloudSaveComparison? comparison = null;
+            if (onRequest)
+            {
+                try
+                {
+                    local = await Task.Run(() => imports.ListSaves(account), attempt);
+                    comparison = CloudSaveComparison.Compare(local, saves.Select(file => new SaveFileState(file.Name, file.Sha1Hex, file.Size, file.Timestamp)));
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    GD.PushError("The saves could not be compared, asking without the table: " + error.Message);
+                }
+                if (comparison is { InSync: true })
+                    return (await Task.Run(() => InSyncResult(imports, account), attempt), null);
+            }
+
+            var (profiles, finishedRuns) = SaveImportStore.Describe(saves.Select(file => file.Name));
+            var localByName = local.ToDictionary(file => file.Name, StringComparer.Ordinal);
+            int toFetchCount = saves.Count(file => !MatchesLocal(file, localByName));
+            int reusedCount = saves.Count - toFetchCount;
+
+            string device = LauncherTheme.DeviceNoun();
+            string question = $"Steam Cloud holds {profiles} {(profiles == 1 ? "profile" : "profiles")} and {finishedRuns} finished {(finishedRuns == 1 ? "run" : "runs")} (last played {saves.Max(file => file.Timestamp).ToLocalTime():yyyy-MM-dd HH:mm}).\n"
+                + (reusedCount > 0
+                    ? $"Download {toFetchCount} changed {(toFetchCount == 1 ? "file" : "files")} ({reusedCount} unchanged kept locally)? "
+                    : $"Download {saves.Count} {(saves.Count == 1 ? "file" : "files")} to this {device}? ")
+                + "Your current saves are copied to a backup first.";
+            if (comparison is { NewerHere: > 0 } or { OnlyHere: > 0 })
+                question += $"\nCaution: this {device} has {comparison.NewerHere + comparison.OnlyHere} files that are newer or not in Steam Cloud. Send them first if you want to keep them.";
+
+            if (!await AskAsync(question, "Download my Steam Cloud saves", $"Keep the saves on this {device}", attempt, onRequest ? "Cloud saves" : null, comparison))
+            {
+                await Task.Run(() => imports.RememberOffer(account, fingerprint), attempt);
+                GD.Print("Steam Cloud saves declined; local saves unchanged.");
+                return (null, Unchanged);
+            }
+
+            // Incremental Get: download only files whose SHA-1/size differ from local disk.
+            var toDownload = saves.Where(file => !MatchesLocal(file, localByName)).ToList();
+            var reused = saves.Where(file => MatchesLocal(file, localByName)).ToList();
+
+            string? staged = null;
+            bool applied = false;
+            try
+            {
+                IReadOnlyList<DownloadedCloudFile> downloaded = [];
+                if (toDownload.Count > 0)
+                {
+                    int total = toDownload.Count;
+                    _view.ShowProgress($"Downloading saves from Steam Cloud: 0 of {total}...", 0.0, canGoBack: true);
+                    var progress = new Progress<int>(done =>
+                        Callable.From(() =>
+                        {
+                            if (!attempt.IsCancellationRequested)
+                                _view.ShowProgress($"Downloading saves from Steam Cloud: {done} of {total}...", done / (double)total, canGoBack: true);
+                        }).CallDeferred());
+                    downloaded = await downloader.DownloadAsync(toDownload, progress, attempt);
+                }
+
+                _view.ShowProgress($"Verifying and saving to this {device}...", -1, canGoBack: false);
+                var stagedFiles = new List<StagedSave>(saves.Count);
+                foreach (var file in downloaded)
+                    stagedFiles.Add(new StagedSave(file.Name, file.Content, file.Sha1Hex, file.Timestamp.ToUnixTimeSeconds()));
+                if (reused.Count > 0)
+                {
+                    await Task.Run(() =>
+                    {
+                        foreach (var file in reused)
+                        {
+                            byte[] bytes = imports.ReadSave(account, file.Name);
+                            string sha = Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(bytes));
+                            if (bytes.LongLength != file.Size || !sha.Equals(file.Sha1Hex, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException($"Local file '{file.Name}' changed during download.");
+                            stagedFiles.Add(new StagedSave(file.Name, bytes, sha, file.Timestamp.ToUnixTimeSeconds()));
+                        }
+                    }, attempt);
+                }
+
+                PendingSaveImport pending = await Task.Run(() =>
+                {
+                    staged = imports.Stage(account, stagedFiles, "Steam Cloud download", DateTime.UtcNow);
+                    return imports.FindPending(account) is { } found && found.Directory == staged
+                        ? found
+                        : throw new InvalidDataException("The downloaded saves could not be verified after staging.");
+                }, attempt);
+
+                string backup = await Task.Run(() => imports.Apply(pending, DateTime.UtcNow), attempt);
+                applied = true;
+                GD.Print($"Steam Cloud saves applied: {pending.Files} files ({toDownload.Count} downloaded, {reused.Count} reused); previous saves moved to {Path.GetFileName(backup)}");
+                await Task.Run(() => imports.RememberOffer(account, fingerprint), attempt);
+                string summary = reused.Count > 0
+                    ? $"Downloaded {toDownload.Count} changed {(toDownload.Count == 1 ? "file" : "files")} ({reused.Count} unchanged kept locally). Previous saves were backed up."
+                    : $"Downloaded {pending.Files} {(pending.Files == 1 ? "file" : "files")} from Steam Cloud. Previous saves were backed up.";
+                return (Notice.Success(Downloaded, summary), null);
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                if (applied)
+                {
+                    GD.PushError("Steam Cloud saves applied, but the answer could not be remembered: " + error.Message);
+                    return (Notice.Success(Downloaded, $"Your Steam Cloud saves are now on this {device}. Previous saves were backed up."), null);
+                }
+                GD.PushError("Steam Cloud saves could not be downloaded: " + error.GetType().Name + ": " + error.Message);
+                try { if (staged != null && Directory.Exists(staged)) Directory.Delete(staged, recursive: true); }
+                catch (IOException cleanup) { GD.PushError("The unused download could not be removed: " + cleanup.Message); }
+                if (onRequest)
+                    return (Notice.Failure(NotDownloaded, CloudDiagnostics.Describe(error, "download", device) + " " + Unchanged), null);
+                await AskAsync(CloudDiagnostics.Describe(error, "download", device) + "\nThe game will start with your local saves and offer Steam Cloud again next time.",
+                    "Continue", null, attempt);
+                return default;
+            }
+        }
+        finally
+        {
+            connection.ResumeIdleTimeout();
         }
     }
 
-    private async Task<bool> AskAsync(string question, string first, string? second, CancellationToken attempt, string? heading = null,
-        CloudSaveComparison? comparison = null)
-    {
-        _choice = new TaskCompletionSource<bool>();
-        if (comparison != null && second != null) _view.ShowCloudChoice(comparison, question, first, second);
-        else _view.ShowChoice(question, first, second, heading: heading);
-        try { return await _choice.Task.WaitAsync(attempt); }
-        finally { _choice = null; }
-    }
+    private static bool MatchesLocal(CloudFileInfo cloudFile, Dictionary<string, SaveFileState> localByName) =>
+        localByName.TryGetValue(cloudFile.Name, out var mine) &&
+        mine.Size == cloudFile.Size &&
+        !string.IsNullOrEmpty(cloudFile.Sha1Hex) &&
+        mine.Sha1Hex.Equals(cloudFile.Sha1Hex, StringComparison.OrdinalIgnoreCase);
+
+    private Task<bool> AskAsync(string question, string first, string? second, CancellationToken attempt, string? heading = null,
+        CloudSaveComparison? comparison = null) =>
+        comparison != null && second != null
+            ? _view.AskCloudAsync(comparison, question, first, second, attempt)
+            : _view.AskAsync(question, first, second, heading: heading, cancel: attempt);
 }

@@ -51,7 +51,8 @@ internal static class AdapterPatches
     private static void UseAtlasAdapter(GamePatch patch, ModuleDefinition gameAdapters)
     {
         var deserialize = patch.Module.ImportReference(gameAdapters.GetType("STS2Mobile.GameAdapters.AtlasJson").Methods.Single(m => m.Name == "Deserialize"));
-        var atlas = patch.Method("MegaCrit.Sts2.Core.Assets.AtlasManager", "LoadAtlasInternal");
+        // The method is LoadAtlasInternal before v0.113.0 and BuildAtlasData from it, which returns the atlas instead of storing it; both make the same deserialize call.
+        var atlas = patch.Method("MegaCrit.Sts2.Core.Assets.AtlasManager", "BuildAtlasData", "LoadAtlasInternal");
         var call = atlas.Body.Instructions.Single(i => i.Operand is GenericInstanceMethod m && m.DeclaringType.FullName == "System.Text.Json.JsonSerializer" && m.Name == "Deserialize");
         call.Set(OpCodes.Call, deserialize);
         patch.Record(atlas.FullName, "Use source-generated atlas JSON metadata instead of reflection-based serialization.");

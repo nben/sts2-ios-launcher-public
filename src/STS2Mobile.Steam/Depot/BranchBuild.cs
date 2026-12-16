@@ -24,7 +24,14 @@ public sealed record BranchBuild(string Branch, uint BuildId, ulong ManifestId)
 /// <summary>Reads the game's branches from Steam. It downloads nothing and changes nothing.</summary>
 public static class SteamBuilds
 {
-    public static Task<Dictionary<string, BranchBuild?>> ReadAsync(Connection.SteamConnection connection, uint appId, uint depotId, IEnumerable<string> branches, CancellationToken cancellationToken) =>
+    public static async Task<Dictionary<string, BranchBuild?>> ReadAsync(Connection.SteamConnection connection, uint appId, uint depotId, IEnumerable<string> branches, CancellationToken cancellationToken)
+    {
+        var depots = await ReadDepotsAsync(connection, appId, cancellationToken).ConfigureAwait(false);
+        return branches.ToDictionary(branch => branch, branch => BranchBuild.Read(depots, depotId, branch), StringComparer.Ordinal);
+    }
+
+    /// <summary>The <c>depots</c> section of the app's product information, which holds its branches.</summary>
+    public static Task<KeyValue> ReadDepotsAsync(Connection.SteamConnection connection, uint appId, CancellationToken cancellationToken) =>
         // The connection's first sign-in blocks its caller.
         Task.Run(async () =>
         {
@@ -34,6 +41,6 @@ public static class SteamBuilds
             var info = await apps.PICSGetProductInfo(new SteamApps.PICSRequest(appId, token), null).ToTask().WaitAsync(cancellationToken).ConfigureAwait(false);
             var app = info.Results?.SelectMany(result => result.Apps.Values).FirstOrDefault(found => found.ID == appId)
                 ?? throw new InvalidDataException("Steam returned no information about the game.");
-            return branches.ToDictionary(branch => branch, branch => BranchBuild.Read(app.KeyValues["depots"], depotId, branch), StringComparer.Ordinal);
+            return app.KeyValues["depots"];
         }, cancellationToken);
 }

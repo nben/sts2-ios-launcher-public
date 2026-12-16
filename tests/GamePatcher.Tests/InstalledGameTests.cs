@@ -6,46 +6,54 @@ using STS2Mobile.GamePatcher;
 
 namespace STS2Mobile.GamePatcher.Tests;
 
-/// <summary>A fact about the real game. Skipped where this Mac has no Steam install of the supported version.</summary>
+/// <summary>A fact about the real game. Skipped where this Mac has no install of a tested version.</summary>
 public sealed class InstalledGameFactAttribute : FactAttribute
 {
     public InstalledGameFactAttribute()
     {
-        if (InstalledGame.Data == null) Skip = "No Steam install of the supported game version on this Mac.";
+        if (InstalledGame.Data == null) Skip = "No install of a tested game version on this Mac.";
     }
 }
 
 internal static class InstalledGame
 {
-    public static readonly string? Data = Find();
+    private static readonly string Folder = Environment.GetEnvironmentVariable("STS2_GAME_DATA") ?? Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        "Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/Resources/data_sts2_macos_arm64");
 
-    private static string? Find()
-    {
-        string folder = Environment.GetEnvironmentVariable("STS2_GAME_DATA") ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Library/Application Support/Steam/steamapps/common/Slay the Spire 2/SlayTheSpire2.app/Contents/Resources/data_sts2_macos_arm64");
-        string game = Path.Combine(folder, GameProfile.GameAssembly);
-        return File.Exists(game) && Sha(game) == GameProfile.Current.Inputs[GameProfile.GameAssembly] ? folder : null;
-    }
+    /// <summary>The tested version in <see cref="Data"/>.</summary>
+    public static readonly GameProfile? Profile = File.Exists(Path.Combine(Folder, GameProfile.GameAssembly))
+        ? GameProfile.ForAssembly(Sha(Path.Combine(Folder, GameProfile.GameAssembly)))
+        : null;
+
+    /// <summary><c>STS2_GAME_DATA</c> or the Steam install's data folder, when its <c>sts2.dll</c> is a tested version's.</summary>
+    public static string? Data => Profile == null ? null : Folder;
 
     public static string Sha(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
 
-    /// <summary>The app's preparation as a build without built-in mods makes it, whatever setup fetched into this checkout.</summary>
+    /// <summary>The app's preparation as a build without built-in mods makes it, whatever <c>mods/builtin.json</c> lists.</summary>
     public static GameAssemblyPreparation WithoutBuiltIns(string game, bool includeImportedMods = true) =>
         GameAssemblyPreparation.ForApp(game, includeImportedMods, _ => [], new HashSet<string>());
 }
 
 /// <summary>
-/// The app's preparation on v0.111.0, pinned to the assembly first played on the phone. Update the pin when a patch changes on purpose, and only
+/// The app's preparation on each tested version, pinned to its output. Update a pin when a patch changes on purpose, and only
 /// after a fight on the phone: nothing else tells whether the new assembly plays.
 /// </summary>
 public sealed class InstalledGameTests : IDisposable
 {
-    /// <summary>The patched assembly with no mods, byte for byte the one first played on the phone.</summary>
-    private const string PlayedSha256 = "4897d2067b695faf5d193a5e0e4ab763c62c75b157f6f6e6c75ecd2b1c4a800a";
+    /// <summary>
+    /// By version: the patched assembly with no mods, and the same with the launcher's mods switch on and no mods (the first
+    /// plus the mods agreement).
+    /// </summary>
+    private static readonly Dictionary<string, (string Plain, string ModsOn)> Pins = new()
+    {
+        ["0.115.0"] = ("a6c5cdf8e5cecc51030991c451f643d9431d8463c0594637ca7e3ca3cd930062", "673bb251c42912e2e6afcffbe74db28359ac57458034c9dc21e7269b22a92c5b"),
+        ["0.111.1"] = ("a704fb9ee63ebd0910d406608b44097bb7b5b43ee8dc4b9c0474b1beedd57707", "01a8ac55790d034177386a3aab1aee365f877e6be91edfa0d42dde9b80fff445"),
+    };
 
-    /// <summary>The same with the launcher's mods switch on and no mods: <see cref="PlayedSha256"/> plus the mods agreement.</summary>
-    internal const string ModsOnSha256 = "732c0023e6aaad3e17e1cd68e97fb5d77251afe81c9ec73f3a563da7e5f4ad33";
+    internal static string PlayedSha256 => Pins[InstalledGame.Profile!.Version].Plain;
+    internal static string ModsOnSha256 => Pins[InstalledGame.Profile!.Version].ModsOn;
 
     private readonly string _work = Directory.CreateTempSubdirectory("installed-game-").FullName;
 
@@ -55,33 +63,9 @@ public sealed class InstalledGameTests : IDisposable
     {
         string game = Path.Combine(_work, "game");
         Directory.CreateDirectory(Path.Combine(game, GameFolder.Original));
-        foreach (string name in GameProfile.Current.Inputs.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(game, GameFolder.Original, name));
-        foreach (string name in GameProfile.Current.Unchanged.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(game, name));
+        foreach (string name in InstalledGame.Profile!.Inputs.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(game, GameFolder.Original, name));
+        foreach (string name in InstalledGame.Profile.Unchanged.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(game, name));
         return game;
-    }
-
-    [QuickRestartImportFact]
-    public void ShippedQuickRestartZipPreparesCachesAndCanBeRemovedWithoutMacStaging()
-    {
-        string game = GameFolderWithOnlyWhatThePhoneHas();
-        string inputs = Path.Combine(_work, STS2Mobile.Platform.ModPackageImport.FolderName);
-        var imported = STS2Mobile.Platform.ModPackageImport.Install(Environment.GetEnvironmentVariable("STS2_TEST_MOD_ZIP")!, inputs, false, codeConfirmed: true);
-        Assert.Equal(STS2Mobile.Platform.ModImportStatus.Installed, imported.Status);
-        var prepared = InstalledGame.WithoutBuiltIns(game).Run();
-        Assert.Equal(PreparationStatus.Prepared, prepared.Status);
-        var mods = STS2Mobile.Platform.BuiltInMods.ParseCatalog(File.ReadAllText(Path.Combine(game, GameFolder.ModCatalog)));
-        var mod = Assert.Single(mods);
-        Assert.Equal("QuickRestart", mod.Id);
-        Assert.Equal(3, mod.Patches);
-        Assert.Equal(PlayedSha256, InstalledGame.Sha(Path.Combine(game, "sts2.unmodded.dll")));
-        Assert.Equal(PreparationStatus.Cached, InstalledGame.WithoutBuiltIns(game).Run().Status);
-        Assert.Equal(PreparationStatus.Prepared, InstalledGame.WithoutBuiltIns(game, includeImportedMods: false).Run().Status);
-        Assert.Equal(PlayedSha256, InstalledGame.Sha(Path.Combine(game, "sts2.dll")));
-        Assert.Equal(PreparationStatus.Prepared, InstalledGame.WithoutBuiltIns(game).Run().Status);
-        STS2Mobile.Platform.ModPackageImport.Delete(inputs, "QuickRestart");
-        Assert.Equal(PreparationStatus.Prepared, InstalledGame.WithoutBuiltIns(game).Run().Status);
-        Assert.Empty(STS2Mobile.Platform.BuiltInMods.ParseCatalog(File.ReadAllText(Path.Combine(game, GameFolder.ModCatalog))));
-        Assert.Equal(PlayedSha256, InstalledGame.Sha(Path.Combine(game, "sts2.dll")));
     }
 
     [InstalledGameFact]
@@ -93,7 +77,9 @@ public sealed class InstalledGameTests : IDisposable
         Assert.Equal(ModsOnSha256, result.OutputSha256);
         Assert.Equal(ModsOnSha256, InstalledGame.Sha(Path.Combine(game, GameProfile.GameAssembly)));
         Assert.Equal(PlayedSha256, InstalledGame.Sha(Path.Combine(game, "sts2.unmodded.dll")));
-        Assert.Equal("{\n  \"mods\": []\n}\n", File.ReadAllText(Path.Combine(game, GameFolder.ModCatalog)));
+        string catalog = File.ReadAllText(Path.Combine(game, GameFolder.ModCatalog));
+        Assert.Empty(STS2Mobile.Platform.BuiltInMods.ParseCatalog(catalog));
+        Assert.Equal(new Version(2, 4, 2, 0), STS2Mobile.Platform.BuiltInMods.GameHarmony(catalog));
         Assert.Equal(PreparationStatus.Cached, InstalledGame.WithoutBuiltIns(game).Run().Status);
     }
 
@@ -119,6 +105,28 @@ public sealed class InstalledGameTests : IDisposable
         Assert.Equal(PreparationStatus.Cached, InstalledGame.WithoutBuiltIns(game, includeImportedMods: false).Run().Status);
         Assert.Equal(PreparationStatus.Refused, InstalledGame.WithoutBuiltIns(game).Run().Status);
         Assert.Equal(PlayedSha256, InstalledGame.Sha(Path.Combine(game, "sts2.unmodded.dll")));
+    }
+
+    /// <summary>Mono applies hot reload updates, how mods patch the game, only to an assembly built with optimizations off.</summary>
+    [InstalledGameFact]
+    public void OnlyTheModsOnAssemblyTakesHotReloadUpdates()
+    {
+        string output = Path.Combine(_work, "updatable");
+        Directory.CreateDirectory(output);
+        GameAssemblyBuilder.Build(InstalledGame.Data!, [], output, modsOn: true);
+        Assert.Equal(0x102, DebuggingModes(Path.Combine(output, GameProfile.GameAssembly)));
+        Assert.Equal(0x2, DebuggingModes(Path.Combine(output, "sts2.unmodded.dll")));
+    }
+
+    private static int DebuggingModes(string path)
+    {
+        using var file = new PEReader(File.OpenRead(path));
+        var metadata = file.GetMetadataReader();
+        var attribute = metadata.GetAssemblyDefinition().GetCustomAttributes().Select(metadata.GetCustomAttribute)
+            .Single(a => metadata.GetString(metadata.GetTypeReference((TypeReferenceHandle)metadata.GetMemberReference((MemberReferenceHandle)a.Constructor).Parent).Name) == "DebuggableAttribute");
+        var value = metadata.GetBlobReader(attribute.Value);
+        value.ReadUInt16(); // prolog
+        return value.ReadInt32();
     }
 
     /// <summary>
@@ -172,11 +180,3 @@ public sealed class InstalledGameTests : IDisposable
     }
 }
 
-public sealed class QuickRestartImportFactAttribute : FactAttribute
-{
-    public QuickRestartImportFactAttribute()
-    {
-        if (InstalledGame.Data == null || !File.Exists(Environment.GetEnvironmentVariable("STS2_TEST_MOD_ZIP")))
-            Skip = "Requires supported game files and STS2_TEST_MOD_ZIP pointing at the inspected Quick Restart release.";
-    }
-}

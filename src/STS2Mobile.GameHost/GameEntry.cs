@@ -25,6 +25,12 @@ public sealed partial class GameEntry : Node, IGameEntry
     /// <inheritdoc />
     public bool GameCreated { get; private set; }
 
+    public GameEntry()
+    {
+        // The launcher constructs the entry after loading the prepared game and before it offers Play.
+        if (OS.GetEnvironment("STS2_PROOF_OFFLINE") == "1") PortraitProof.VerifyOfflineSimulator();
+    }
+
     public override void _Ready()
     {
         AddChild(_graphics);
@@ -34,64 +40,32 @@ public sealed partial class GameEntry : Node, IGameEntry
     /// <inheritdoc />
     public async Task StartAsync()
     {
+        System.Net.Http.HttpClient.DefaultProxy = new GameNetworkProxy(ModStartWatch.ConnectionRefused);
+        // Play runs this again after a start that failed, so the handlers come off first and each report is made once.
+        NetworkNameCheck.Refused -= ModStartWatch.HostRefused;
+        NetworkNameCheck.Refused += ModStartWatch.HostRefused;
+        SteamCallWatch.ModCall -= ModStartWatch.SteamCallMade;
+        SteamCallWatch.ModCall += ModStartWatch.SteamCallMade;
         PrepareMods();
-        using var scene = ResourceLoader.Load<PackedScene>(GameScene) ?? throw new InvalidDataException("Recovered game scene is missing.");
+        UnlockAllApplier.Bind(ProjectSettings.GlobalizePath("user://launcher"));
+        using var scene = ResourceLoader.Load<PackedScene>(GameScene) ?? throw new InvalidDataException($"The game's scene {GameScene} is missing.");
         var game = scene.Instantiate<NGame>();
         GameCreated = true;
         GetTree().Root.AddChild(game);
         await game.GameStartupComplete;
         if (game.MainMenu == null) throw new InvalidOperationException("The game did not reach its main menu.");
+        if (ModLaunchSettings.Enabled) ModStartWatch.MainMenuReached();
         _game = game;
         _graphics.GameStarted();
         StartAutomaticPlay();
-        string multiplayer = OS.GetEnvironment("STS2_OPEN_MULTIPLAYER");
-        if (multiplayer is "1" or "quickmatch") await ShowMultiplayerMenuAsync(game, multiplayer == "quickmatch");
+        if (OS.GetEnvironment("STS2_PORTRAIT_PROOF").Length > 0)
+            _ = RunPortraitProofAfterLauncherHidesAsync(game);
     }
 
-    /// <summary>
-    /// <c>STS2_OPEN_MULTIPLAYER=1</c> opens the game's multiplayer menu once the main menu is up and logs the QuickMatch buttons in it, so a
-    /// run with nobody there shows whether the mod is in the game. <c>STS2_OPEN_MULTIPLAYER=quickmatch</c> then presses Quick
-    /// Match and picks a party of two, as a player would, so QuickMatch searches Steam's lobbies and hosts one if it finds none.
-    /// Test switches: they change nothing else.
-    /// </summary>
-    private async Task ShowMultiplayerMenuAsync(NGame game, bool startQuickMatch)
+    private async Task RunPortraitProofAfterLauncherHidesAsync(NGame game)
     {
-        try
-        {
-            var menu = game.MainMenu!;
-            menu.GetType().GetMethod("OpenMultiplayerSubmenu", Type.EmptyTypes)!.Invoke(menu, null);
-            for (int frame = 0; frame < 90; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-            var buttons = Descendants(GetTree().Root).Where(node => node.Name.ToString().StartsWith("QuickMatch", StringComparison.Ordinal))
-                .Select(node => $"{node.Name} (shown {(node as CanvasItem)?.IsVisibleInTree() ?? false})").ToArray();
-            GD.Print($"Multiplayer menu open: QuickMatch buttons: {(buttons.Length == 0 ? "none" : string.Join(", ", buttons))}.");
-            if (!startQuickMatch) return;
-            if (!await PressAsync("QuickMatchButton") || !await PressAsync("StandardButton")) return;
-            GD.Print("Quick Match pressed with a party of two.");
-        }
-        catch (Exception error) { GD.Print($"Multiplayer menu check failed: {error.GetType().Name}: {error.Message}"); }
-    }
-
-    /// <summary>Clicks the first shown button of that name, then waits for the screen to follow.</summary>
-    private async Task<bool> PressAsync(string name)
-    {
-        var button = Descendants(GetTree().Root).FirstOrDefault(node => node.Name.ToString() == name && (node as CanvasItem)?.IsVisibleInTree() == true);
-        if (button == null)
-        {
-            GD.Print($"Multiplayer menu check: no shown {name} to press.");
-            return false;
-        }
-        button.Call("ForceClick");
-        for (int frame = 0; frame < 60; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
-        return true;
-    }
-
-    private static System.Collections.Generic.IEnumerable<Node> Descendants(Node node)
-    {
-        foreach (Node child in node.GetChildren())
-        {
-            yield return child;
-            foreach (Node below in Descendants(child)) yield return below;
-        }
+        for (int frame = 0; frame < 3; frame++) await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+        await PortraitProof.RunIfRequestedAsync(GetTree(), game);
     }
 
     /// <summary>
@@ -104,7 +78,10 @@ public sealed partial class GameEntry : Node, IGameEntry
         string seed = OS.GetEnvironment("STS2_AUTOSLAY");
         if (seed.Length == 0) return;
         var player = typeof(NGame).Assembly.GetType("MegaCrit.Sts2.Core.AutoSlay.AutoSlayer", throwOnError: true)!;
-        player.GetMethod("Start")!.Invoke(Activator.CreateInstance(player), [seed, null]);
+        MethodInfo start = player.GetMethod("Start")!;
+        // Builds differ in what follows the seed (a log file, or a mode, a log file and a popups switch); a null mode is a standard run.
+        object?[] arguments = start.GetParameters().Select(p => p.Position == 0 ? seed : p.HasDefaultValue ? p.DefaultValue : null).ToArray();
+        start.Invoke(Activator.CreateInstance(player), arguments);
     }
 
     /// <inheritdoc />
@@ -119,7 +96,9 @@ public sealed partial class GameEntry : Node, IGameEntry
 
     /// <summary>
     /// Hands the game's mod loader the woven code mods listed beside the game, which the assembly hook finds in the same
-    /// folder, and their manifests in the app's mods folder. The loader runs during the game's own startup, after this.
+    /// folder, and their manifests in the app's mods folder; publishes the imported mods that are on there (a mod without code as
+    /// its manifest and pack only), lets those with an assembly patch the game with Harmony, and gives each its approved relay.
+    /// The loader runs during the game's own startup, after this.
     /// </summary>
     private static void PrepareMods()
     {
@@ -128,21 +107,15 @@ public sealed partial class GameEntry : Node, IGameEntry
             GD.Print("Mods are off: no mod assemblies, manifests or packs are loaded.");
             return;
         }
-        if (BuiltInMods.All.Count == 0 && Godot.FileAccess.FileExists(ModCatalog))
-            BuiltInMods.Register(BuiltInMods.ParseCatalog(Godot.FileAccess.GetFileAsString(ModCatalog)), id => Assembly.Load(new AssemblyName(id)), message => GD.Print(message));
-        InstallQuickMatchHooks();
+        string? catalog = Godot.FileAccess.FileExists(ModCatalog) ? Godot.FileAccess.GetFileAsString(ModCatalog) : null;
+        ModStartWatch.Begin(ProjectSettings.GlobalizePath("user://launcher"));
+        HarmonyHost.Install(catalog == null ? null : BuiltInMods.GameHarmony(catalog));
+        if (BuiltInMods.All.Count == 0 && catalog != null)
+            BuiltInMods.Register(BuiltInMods.ParseCatalog(catalog), id => Assembly.Load(new AssemblyName(id)), message => GD.Print(message));
         BuiltInMods.WriteManifests(ProjectSettings.GlobalizePath("user://mods"), ProjectSettings.GlobalizePath("user://game"));
-        ModPackageImport.PublishResources(ProjectSettings.GlobalizePath("user://" + ModPackageImport.FolderName), ProjectSettings.GlobalizePath("user://mods"), BuiltInMods.All.Select(mod => mod.Id).ToArray());
-    }
-
-    /// <summary>QuickMatch's hooks, before the game's loader runs its initializer, when it was woven in and this host was built with it.</summary>
-    private static void InstallQuickMatchHooks()
-    {
-        if (!BuiltInMods.All.Any(mod => mod.Id == "QuickMatch")) return;
-#if QUICKMATCH
-        GD.Print($"QuickMatch: hooks set ({QuickMatchHooks.Install()}).");
-#else
-        GD.Print("QuickMatch is woven in, but this host was built without it, so its hooks are not set.");
-#endif
+        var selection = ModSelectionSettings.Read(ProjectSettings.GlobalizePath("user://launcher"));
+        BuiltInMods.UseImported(ModPackageImport.PublishMods(ProjectSettings.GlobalizePath("user://" + ModPackageImport.FolderName), ProjectSettings.GlobalizePath("user://mods"),
+            BuiltInMods.All.Select(mod => mod.Id).ToArray(), selection.DisabledIds));
+        PhoneRelayConnector.Register(ProjectSettings.GlobalizePath("user://" + ModPackageImport.FolderName));
     }
 }

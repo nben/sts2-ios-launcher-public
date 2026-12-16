@@ -10,37 +10,147 @@
 #include <unistd.h>
 #import <UIKit/UIKit.h>
 
-// The launcher's look (STS2Mobile.FullGame/LauncherTheme.cs), in its units: its portrait canvas is 1080 across.
+// Layout units matching the launcher's 1080-wide portrait canvas.
 static const CGFloat STS2CanvasWidth = 1080.0;
-static const CGFloat STS2WordmarkSize = 46.0, STS2HeadingSize = 96.0, STS2BodySize = 48.0, STS2StepSize = 44.0, STS2ButtonHeight = 150.0,
-					 STS2Gap = 36.0, STS2Side = 64.0, STS2StepHeight = 88.0;
+static const CGFloat STS2ContentWidth = 1040.0;
+static const CGFloat STS2HeadingSize = 84.0, STS2BodySize = 40.0, STS2StepSize = 40.0, STS2ButtonHeight = 140.0,
+					 STS2Gap = 28.0, STS2Side = 48.0, STS2StepHeight = 76.0;
 
-static UIColor *STS2Colour(uint32_t rgb) {
-	return [UIColor colorWithRed:((rgb >> 16) & 0xff) / 255.0 green:((rgb >> 8) & 0xff) / 255.0 blue:(rgb & 0xff) / 255.0 alpha:1.0];
+extern "C" int sts2_appearance_override(void);
+
+static UIUserInterfaceStyle STS2OverlayStyleForMode(int mode) {
+	if (mode == 1) {
+		return UIUserInterfaceStyleLight;
+	}
+	if (mode == 2) {
+		return UIUserInterfaceStyleDark;
+	}
+	return UIUserInterfaceStyleUnspecified;
 }
-#define STS2Dusk STS2Colour(0x1e1b2e)
-#define STS2Stone STS2Colour(0x2a2640)
-#define STS2Line STS2Colour(0x4a4466)
-#define STS2Bone STS2Colour(0xede6d6)
-#define STS2Mist STS2Colour(0xa9a2bf)
-#define STS2Ember STS2Colour(0xe9b44c)
-#define STS2Moss STS2Colour(0x8db580)
 
-// The headings' face here: the system serif stands in for the launcher's Grenze, which lives in the engine's pack, out of UIKit's reach.
 static UIFont *STS2HeadingFont(CGFloat size) {
-	UIFontDescriptor *serif = [[UIFont systemFontOfSize:size weight:UIFontWeightSemibold].fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignSerif];
-	return serif ? [UIFont fontWithDescriptor:serif size:size] : [UIFont systemFontOfSize:size weight:UIFontWeightSemibold];
+	return [UIFont systemFontOfSize:size weight:UIFontWeightBold];
 }
+
+// Vertical rail segment matching ClimbRail: solid green after completed steps, dashed separator for upcoming steps.
+@interface STS2RailSegmentView : UIView
+@property(nonatomic) BOOL dashed;
+@property(nonatomic) CGFloat unit;
+@property(strong, nonatomic) UIColor *lineColor;
+@end
+
+@implementation STS2RailSegmentView
+
++ (Class)layerClass {
+	return [CAShapeLayer class];
+}
+
+- (void)applyStrokeColor {
+	CAShapeLayer *shape = (CAShapeLayer *)self.layer;
+	shape.strokeColor = [self.lineColor resolvedColorWithTraitCollection:self.traitCollection].CGColor;
+}
+
+- (void)layoutSubviews {
+	[super layoutSubviews];
+	CAShapeLayer *shape = (CAShapeLayer *)self.layer;
+	CGFloat midX = CGRectGetMidX(self.bounds);
+	UIBezierPath *path = [UIBezierPath bezierPath];
+	[path moveToPoint:CGPointMake(midX, 0)];
+	[path addLineToPoint:CGPointMake(midX, CGRectGetHeight(self.bounds))];
+	shape.path = path.CGPath;
+	[self applyStrokeColor];
+	shape.fillColor = UIColor.clearColor.CGColor;
+	shape.lineWidth = (self.dashed ? 3.0 : 4.0) * self.unit;
+	shape.lineDashPattern = self.dashed ? @[ @(10.0 * self.unit), @(10.0 * self.unit) ] : nil;
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+	[super traitCollectionDidChange:previousTraitCollection];
+	[self applyStrokeColor];
+}
+
+@end
+
+// Step node circle whose CALayer border colour is resolved again when Light or Dark changes.
+@interface STS2StepDotView : UIView
+@property(strong, nonatomic) UIColor *ringColor;
+@end
+
+@implementation STS2StepDotView
+
+- (void)applyRingColor {
+	self.layer.borderColor = self.ringColor
+		? [self.ringColor resolvedColorWithTraitCollection:self.traitCollection].CGColor
+		: NULL;
+}
+
+- (void)layoutSubviews {
+	[super layoutSubviews];
+	[self applyRingColor];
+}
+
+- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection {
+	[super traitCollectionDidChange:previousTraitCollection];
+	[self applyRingColor];
+}
+
+@end
+
+// White checkmark drawn inside a completed step node, as in ClimbRail.cs.
+@interface STS2CheckmarkView : UIView
+@property(nonatomic) CGFloat unit;
+@end
+
+@implementation STS2CheckmarkView
+
++ (Class)layerClass {
+	return [CAShapeLayer class];
+}
+
+- (void)layoutSubviews {
+	[super layoutSubviews];
+	CAShapeLayer *shape = (CAShapeLayer *)self.layer;
+	CGFloat cx = CGRectGetMidX(self.bounds);
+	CGFloat cy = CGRectGetMidY(self.bounds);
+	CGFloat u = self.unit;
+	UIBezierPath *path = [UIBezierPath bezierPath];
+	[path moveToPoint:CGPointMake(cx - 7.0 * u, cy)];
+	[path addLineToPoint:CGPointMake(cx - 2.0 * u, cy + 6.0 * u)];
+	[path addLineToPoint:CGPointMake(cx + 8.0 * u, cy - 6.0 * u)];
+	shape.path = path.CGPath;
+	shape.strokeColor = UIColor.whiteColor.CGColor;
+	shape.fillColor = UIColor.clearColor.CGColor;
+	shape.lineWidth = 3.5 * u;
+	shape.lineCap = kCALineCapRound;
+	shape.lineJoin = kCALineJoinRound;
+}
+
+@end
+
+// Primary action button using UIKit's dynamic systemBlueColor in both Light and Dark Mode.
+@interface STS2PrimaryButton : UIButton
+@end
+
+@implementation STS2PrimaryButton
+
+- (void)setHighlighted:(BOOL)highlighted {
+	[super setHighlighted:highlighted];
+	self.backgroundColor = highlighted ? [UIColor.systemBlueColor colorWithAlphaComponent:0.82] : UIColor.systemBlueColor;
+}
+
+@end
 
 @interface STS2SetupOverlay : UIView
+@property(strong, nonatomic) UIScrollView *scroll;
 @property(strong, nonatomic) UIStackView *steps;
 @property(strong, nonatomic) UILabel *title;
 @property(strong, nonatomic) UILabel *status;
 @property(strong, nonatomic) UIProgressView *bar;
+@property(strong, nonatomic) UIView *dock;
 @property(strong, nonatomic) UIButton *button;
 @property(nonatomic) CGFloat unit;
 @property(copy, nonatomic) NSString *shownSteps;
-@property(strong, nonatomic) UIView *rail;
+@property(strong, nonatomic) NSMutableArray<UIView *> *railSegments;
 @end
 
 static STS2SetupOverlay *gOverlay = nil;
@@ -66,76 +176,194 @@ static UIWindow *STS2KeyWindow(void) {
 	if (!self) {
 		return nil;
 	}
-	self.backgroundColor = STS2Dusk;
+	self.overrideUserInterfaceStyle = STS2OverlayStyleForMode(sts2_appearance_override());
+	self.backgroundColor = UIColor.systemGroupedBackgroundColor;
 	self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	// The narrow side, so a landscape screen (a failure after the game turned) keeps the same sizes.
 	CGFloat unit = MIN(frame.size.width, frame.size.height) / STS2CanvasWidth;
 	_unit = unit;
+	_railSegments = [NSMutableArray array];
 
 	UILabel *wordmark = [[UILabel alloc] init];
 	wordmark.text = @"STS2 Mobile";
-	wordmark.font = STS2HeadingFont(STS2WordmarkSize * unit);
-	wordmark.textColor = STS2Mist;
-	wordmark.textAlignment = NSTextAlignmentRight;
+	wordmark.font = [UIFont systemFontOfSize:46.0 * unit weight:UIFontWeightSemibold];
+	wordmark.textColor = UIColor.labelColor;
+	wordmark.textAlignment = NSTextAlignmentCenter;
+
 	_title = [[UILabel alloc] init];
 	_title.font = STS2HeadingFont(STS2HeadingSize * unit);
-	_title.textColor = STS2Bone;
+	_title.textColor = UIColor.labelColor;
 	_title.numberOfLines = 0;
+
+	// The steps card, drawn like the cards of LauncherControls.Section.
+	UIView *stepsCard = [[UIView alloc] init];
+	stepsCard.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
+	stepsCard.layer.cornerRadius = 32.0 * unit;
 	_steps = [[UIStackView alloc] init];
 	_steps.axis = UILayoutConstraintAxisVertical;
+	_steps.translatesAutoresizingMaskIntoConstraints = NO;
+	[stepsCard addSubview:_steps];
+	[NSLayoutConstraint activateConstraints:@[
+		[_steps.topAnchor constraintEqualToAnchor:stepsCard.topAnchor constant:26.0 * unit],
+		[_steps.bottomAnchor constraintEqualToAnchor:stepsCard.bottomAnchor constant:-26.0 * unit],
+		[_steps.leadingAnchor constraintEqualToAnchor:stepsCard.leadingAnchor constant:36.0 * unit],
+		[_steps.trailingAnchor constraintEqualToAnchor:stepsCard.trailingAnchor constant:-36.0 * unit],
+	]];
+
 	_status = [[UILabel alloc] init];
 	_status.font = [UIFont systemFontOfSize:STS2BodySize * unit];
-	_status.textColor = STS2Bone;
+	_status.textColor = UIColor.secondaryLabelColor;
 	_status.numberOfLines = 0;
-	_bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
-	_bar.progressTintColor = STS2Ember;
-	_bar.trackTintColor = STS2Stone;
-	_button = [UIButton buttonWithType:UIButtonTypeCustom];
-	_button.backgroundColor = STS2Ember;
-	_button.layer.cornerRadius = 10 * unit;
-	_button.titleLabel.font = [UIFont systemFontOfSize:STS2BodySize * unit weight:UIFontWeightSemibold];
-	[_button setTitleColor:STS2Dusk forState:UIControlStateNormal];
-	[_button addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
 
-	UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[ wordmark, _title, _steps, _status, _bar ]];
+	_bar = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+	_bar.progressTintColor = UIColor.systemBlueColor;
+	_bar.trackTintColor = UIColor.systemFillColor;
+	_bar.layer.cornerRadius = 9.0 * unit;
+	_bar.clipsToBounds = YES;
+
+	// Scrollable body pinned above the bottom button dock so 7-step ShowReopen never overlaps in landscape.
+	_scroll = [[UIScrollView alloc] init];
+	_scroll.alwaysBounceVertical = NO;
+	_scroll.showsVerticalScrollIndicator = YES;
+	_scroll.indicatorStyle = UIScrollViewIndicatorStyleDefault;
+	_scroll.translatesAutoresizingMaskIntoConstraints = NO;
+
+	UIStackView *column = [[UIStackView alloc] initWithArrangedSubviews:@[ wordmark, _title, stepsCard, _status, _bar ]];
 	column.axis = UILayoutConstraintAxisVertical;
 	column.spacing = STS2Gap * unit;
 	column.translatesAutoresizingMaskIntoConstraints = NO;
+	[_scroll addSubview:column];
+
+	_dock = [[UIView alloc] init];
+	_dock.backgroundColor = UIColor.systemGroupedBackgroundColor;
+	_dock.translatesAutoresizingMaskIntoConstraints = NO;
+
+	UIView *dockDivider = [[UIView alloc] init];
+	dockDivider.backgroundColor = UIColor.separatorColor;
+	dockDivider.translatesAutoresizingMaskIntoConstraints = NO;
+	[_dock addSubview:dockDivider];
+
+	_button = [STS2PrimaryButton buttonWithType:UIButtonTypeCustom];
+	_button.backgroundColor = UIColor.systemBlueColor;
+	_button.layer.cornerRadius = 30.0 * unit;
+	_button.titleLabel.font = [UIFont systemFontOfSize:46.0 * unit weight:UIFontWeightSemibold];
+	[_button setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+	[_button setTitleColor:UIColor.whiteColor forState:UIControlStateHighlighted];
+	[_button addTarget:self action:@selector(close) forControlEvents:UIControlEventTouchUpInside];
 	_button.translatesAutoresizingMaskIntoConstraints = NO;
-	[self addSubview:column];
-	[self addSubview:_button];
+	[_dock addSubview:_button];
+
+	UIStackView *shell = [[UIStackView alloc] initWithArrangedSubviews:@[ _scroll, _dock ]];
+	shell.axis = UILayoutConstraintAxisVertical;
+	shell.spacing = 0;
+	shell.translatesAutoresizingMaskIntoConstraints = NO;
+	[self addSubview:shell];
+
 	UILayoutGuide *safe = self.safeAreaLayoutGuide;
+	UILayoutGuide *content = _scroll.contentLayoutGuide;
+	UILayoutGuide *frameGuide = _scroll.frameLayoutGuide;
+
+	NSLayoutConstraint *columnFillWidth = [column.widthAnchor constraintEqualToAnchor:frameGuide.widthAnchor constant:-2.0 * STS2Side * unit];
+	columnFillWidth.priority = UILayoutPriorityDefaultHigh;
+	NSLayoutConstraint *buttonFillWidth = [_button.widthAnchor constraintEqualToAnchor:_dock.widthAnchor constant:-2.0 * STS2Side * unit];
+	buttonFillWidth.priority = UILayoutPriorityDefaultHigh;
+
 	[NSLayoutConstraint activateConstraints:@[
-		[column.topAnchor constraintEqualToAnchor:safe.topAnchor constant:24 * unit],
-		[column.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:STS2Side * unit],
-		[column.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor constant:-STS2Side * unit],
-		[_button.leadingAnchor constraintEqualToAnchor:column.leadingAnchor],
-		[_button.trailingAnchor constraintEqualToAnchor:column.trailingAnchor],
-		[_button.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-48 * unit],
+		[shell.topAnchor constraintEqualToAnchor:safe.topAnchor],
+		[shell.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+		[shell.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
+		[shell.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
+
+		[content.widthAnchor constraintEqualToAnchor:frameGuide.widthAnchor],
+		[column.topAnchor constraintEqualToAnchor:content.topAnchor constant:24.0 * unit],
+		[column.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-28.0 * unit],
+		[column.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+		columnFillWidth,
+		[column.widthAnchor constraintLessThanOrEqualToConstant:STS2ContentWidth * unit],
+		[_bar.heightAnchor constraintEqualToConstant:18.0 * unit],
+
+		[dockDivider.topAnchor constraintEqualToAnchor:_dock.topAnchor],
+		[dockDivider.leadingAnchor constraintEqualToAnchor:_dock.leadingAnchor],
+		[dockDivider.trailingAnchor constraintEqualToAnchor:_dock.trailingAnchor],
+		[dockDivider.heightAnchor constraintEqualToConstant:MAX(1.0, 2.0 * unit)],
+
+		[_button.topAnchor constraintEqualToAnchor:dockDivider.bottomAnchor constant:22.0 * unit],
+		[_button.bottomAnchor constraintEqualToAnchor:_dock.bottomAnchor constant:-24.0 * unit],
+		[_button.centerXAnchor constraintEqualToAnchor:_dock.centerXAnchor],
+		buttonFillWidth,
+		[_button.widthAnchor constraintLessThanOrEqualToConstant:STS2ContentWidth * unit],
 		[_button.heightAnchor constraintEqualToConstant:STS2ButtonHeight * unit],
 	]];
 	return self;
 }
 
 // One row of the climb: a node and the step's name. The state is 0 done, 1 current, 2 waiting.
-- (UIView *)stepRow:(NSString *)label state:(NSInteger)state {
-	CGFloat unit = _unit, node = 34 * unit;
-	UIView *dot = [[UIView alloc] init];
-	dot.layer.cornerRadius = node / 2;
-	dot.layer.borderWidth = (state == 0 ? 0 : (state == 1 ? 5 : 3)) * unit;
-	dot.layer.borderColor = (state == 1 ? STS2Ember : STS2Line).CGColor;
-	dot.backgroundColor = state == 0 ? STS2Moss : STS2Dusk;
+- (UIView *)stepRow:(NSString *)label state:(NSInteger)state dotOut:(UIView *__strong *)dotOut {
+	CGFloat unit = _unit;
+	CGFloat slot = 44.0 * unit;
+	CGFloat node = (state == 1 ? 36.0 : 32.0) * unit;
+
+	UIView *dotSlot = [[UIView alloc] init];
+	dotSlot.translatesAutoresizingMaskIntoConstraints = NO;
+
+	STS2StepDotView *dot = [[STS2StepDotView alloc] init];
+	dot.layer.cornerRadius = node / 2.0;
+	dot.layer.borderWidth = (state == 0 ? 0.0 : (state == 1 ? 5.0 : 3.0)) * unit;
+	dot.ringColor = state == 0 ? nil : (state == 1 ? UIColor.systemBlueColor : UIColor.separatorColor);
+	dot.backgroundColor = state == 0 ? UIColor.systemGreenColor : UIColor.secondarySystemGroupedBackgroundColor;
 	dot.translatesAutoresizingMaskIntoConstraints = NO;
+	[dotSlot addSubview:dot];
+
+	[NSLayoutConstraint activateConstraints:@[
+		[dotSlot.widthAnchor constraintEqualToConstant:slot],
+		[dotSlot.heightAnchor constraintEqualToConstant:slot],
+		[dot.widthAnchor constraintEqualToConstant:node],
+		[dot.heightAnchor constraintEqualToConstant:node],
+		[dot.centerXAnchor constraintEqualToAnchor:dotSlot.centerXAnchor],
+		[dot.centerYAnchor constraintEqualToAnchor:dotSlot.centerYAnchor],
+	]];
+
+	if (state == 0) {
+		STS2CheckmarkView *check = [[STS2CheckmarkView alloc] init];
+		check.unit = unit;
+		check.backgroundColor = UIColor.clearColor;
+		check.translatesAutoresizingMaskIntoConstraints = NO;
+		[dot addSubview:check];
+		[NSLayoutConstraint activateConstraints:@[
+			[check.topAnchor constraintEqualToAnchor:dot.topAnchor],
+			[check.bottomAnchor constraintEqualToAnchor:dot.bottomAnchor],
+			[check.leadingAnchor constraintEqualToAnchor:dot.leadingAnchor],
+			[check.trailingAnchor constraintEqualToAnchor:dot.trailingAnchor],
+		]];
+	} else if (state == 1) {
+		CGFloat inner = 18.0 * unit;
+		UIView *core = [[UIView alloc] init];
+		core.backgroundColor = UIColor.systemBlueColor;
+		core.layer.cornerRadius = inner / 2.0;
+		core.translatesAutoresizingMaskIntoConstraints = NO;
+		[dot addSubview:core];
+		[NSLayoutConstraint activateConstraints:@[
+			[core.widthAnchor constraintEqualToConstant:inner],
+			[core.heightAnchor constraintEqualToConstant:inner],
+			[core.centerXAnchor constraintEqualToAnchor:dot.centerXAnchor],
+			[core.centerYAnchor constraintEqualToAnchor:dot.centerYAnchor],
+		]];
+	}
+
+	if (dotOut) {
+		*dotOut = dotSlot;
+	}
+
 	UILabel *name = [[UILabel alloc] init];
 	name.text = label;
 	name.font = [UIFont systemFontOfSize:STS2StepSize * unit weight:(state == 1 ? UIFontWeightSemibold : UIFontWeightRegular)];
-	name.textColor = state == 1 ? STS2Bone : (state == 0 ? STS2Mist : STS2Line);
-	UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[ dot, name ]];
+	name.textColor = state == 1 ? UIColor.labelColor : (state == 0 ? UIColor.secondaryLabelColor : UIColor.tertiaryLabelColor);
+
+	UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[ dotSlot, name ]];
 	row.axis = UILayoutConstraintAxisHorizontal;
 	row.alignment = UIStackViewAlignmentCenter;
-	row.spacing = 40 * unit;
+	row.spacing = 32.0 * unit;
 	[NSLayoutConstraint activateConstraints:@[
-		[dot.widthAnchor constraintEqualToConstant:node], [dot.heightAnchor constraintEqualToConstant:node],
 		[row.heightAnchor constraintEqualToConstant:STS2StepHeight * unit],
 	]];
 	return row;
@@ -148,32 +376,45 @@ static UIWindow *STS2KeyWindow(void) {
 		return;
 	}
 	_shownSteps = [steps copy];
+	for (UIView *seg in _railSegments) {
+		[seg removeFromSuperview];
+	}
+	[_railSegments removeAllObjects];
 	for (UIView *view in _steps.arrangedSubviews) {
 		[_steps removeArrangedSubview:view];
 		[view removeFromSuperview];
 	}
+
+	NSMutableArray<UIView *> *dots = [NSMutableArray array];
+	NSMutableArray<NSNumber *> *states = [NSMutableArray array];
 	for (NSString *entry in [[steps componentsSeparatedByString:@"\t"] reverseObjectEnumerator]) {
 		NSArray<NSString *> *parts = [entry componentsSeparatedByString:@"="];
 		if (parts.count == 2) {
-			[_steps addArrangedSubview:[self stepRow:parts[0] state:MIN(parts[1].integerValue, 2)]];
+			NSInteger state = MIN(parts[1].integerValue, 2);
+			UIView *dotSlot = nil;
+			[_steps addArrangedSubview:[self stepRow:parts[0] state:state dotOut:&dotSlot]];
+			[dots addObject:dotSlot];
+			[states addObject:@(state)];
 		}
 	}
-	_steps.hidden = _steps.arrangedSubviews.count == 0;
-	// The line the nodes sit on, from the first node to the last, behind them.
-	[_rail removeFromSuperview];
-	_rail = nil;
-	NSUInteger count = _steps.arrangedSubviews.count;
-	if (count > 1) {
-		CGFloat inset = STS2StepHeight * _unit / 2, width = 3 * _unit;
-		_rail = [[UIView alloc] init];
-		_rail.backgroundColor = STS2Line;
-		_rail.translatesAutoresizingMaskIntoConstraints = NO;
-		[_steps insertSubview:_rail atIndex:0];
+	_steps.superview.hidden = _steps.arrangedSubviews.count == 0;
+
+	// Draw one rail segment per step pair behind the nodes: green solid above a completed step, dashed separator otherwise.
+	for (NSUInteger i = 0; i + 1 < dots.count; i++) {
+		BOOL lowerDone = states[i + 1].integerValue == 0;
+		STS2RailSegmentView *segment = [[STS2RailSegmentView alloc] init];
+		segment.dashed = !lowerDone;
+		segment.unit = _unit;
+		segment.lineColor = lowerDone ? UIColor.systemGreenColor : UIColor.separatorColor;
+		segment.backgroundColor = UIColor.clearColor;
+		segment.translatesAutoresizingMaskIntoConstraints = NO;
+		[_steps insertSubview:segment atIndex:0];
+		[_railSegments addObject:segment];
 		[NSLayoutConstraint activateConstraints:@[
-			[_rail.centerXAnchor constraintEqualToAnchor:_steps.leadingAnchor constant:17 * _unit],
-			[_rail.widthAnchor constraintEqualToConstant:width],
-			[_rail.topAnchor constraintEqualToAnchor:_steps.topAnchor constant:inset],
-			[_rail.bottomAnchor constraintEqualToAnchor:_steps.bottomAnchor constant:-inset],
+			[segment.centerXAnchor constraintEqualToAnchor:dots[i].centerXAnchor],
+			[segment.widthAnchor constraintEqualToConstant:6.0 * _unit],
+			[segment.topAnchor constraintEqualToAnchor:dots[i].centerYAnchor],
+			[segment.bottomAnchor constraintEqualToAnchor:dots[i + 1].centerYAnchor],
 		]];
 	}
 }
@@ -181,7 +422,7 @@ static UIWindow *STS2KeyWindow(void) {
 - (void)close {
 	// Nothing in the app is open at this point of setup. iOS has no call for this; the player opens the app from the Home Screen.
 	NSLog(@"Closing the app from the setup screen.");
-	// exit(0) runs the engine's static destructors with its threads still going, and on the phone one ended in std::terminate.
+	// exit(0) runs the engine's static destructors with its threads still going, and one can end in std::terminate.
 	fflush(NULL);
 	_exit(0);
 }
@@ -190,6 +431,13 @@ static UIWindow *STS2KeyWindow(void) {
 
 static NSString *STS2Text(const char *text) {
 	return text ? [NSString stringWithUTF8String:text] : @"";
+}
+
+// Updates the overlay's overrideUserInterfaceStyle when native/appearance.mm applies a preference change.
+extern "C" void sts2_overlay_set_appearance(int mode) {
+	if (gOverlay) {
+		gOverlay.overrideUserInterfaceStyle = STS2OverlayStyleForMode(mode);
+	}
 }
 
 // Shows the screen, or updates it. A negative fraction hides the bar, and no button text hides the button.
@@ -202,6 +450,7 @@ extern "C" __attribute__((visibility("default"))) void sts2_overlay_show(const c
 		gOverlay = [[STS2SetupOverlay alloc] initWithFrame:window.bounds];
 		[window addSubview:gOverlay];
 	}
+	gOverlay.overrideUserInterfaceStyle = STS2OverlayStyleForMode(sts2_appearance_override());
 	[gOverlay setStepLine:STS2Text(steps)];
 	gOverlay.title.text = STS2Text(title);
 	gOverlay.status.text = STS2Text(status);
@@ -210,7 +459,9 @@ extern "C" __attribute__((visibility("default"))) void sts2_overlay_show(const c
 		gOverlay.bar.progress = fraction;
 	}
 	NSString *label = STS2Text(button);
-	gOverlay.button.hidden = label.length == 0;
+	BOOL hideButton = label.length == 0;
+	gOverlay.dock.hidden = hideButton;
+	gOverlay.button.hidden = hideButton;
 	[gOverlay.button setTitle:label forState:UIControlStateNormal];
 }
 
@@ -219,8 +470,14 @@ extern "C" __attribute__((visibility("default"))) void sts2_overlay_press(void) 
 	[gOverlay.button sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 
+// 1 while the screen is up. native/gpu_watch.mm asks before showing "The picture stopped", so it never takes over the
+// setup screen, whose warmup carries on through a stopped picture and has its own way out. Main thread only.
+extern "C" __attribute__((visibility("default"))) int sts2_overlay_shown(void) {
+	return gOverlay != nil;
+}
+
 // Holding the functions here keeps the linker from removing them: nothing in the app calls them
 // directly, the managed host finds them by name.
 __attribute__((used)) static void *volatile gOverlayExports[] = {
-	(void *)&sts2_overlay_show, (void *)&sts2_overlay_press
+	(void *)&sts2_overlay_show, (void *)&sts2_overlay_press, (void *)&sts2_overlay_shown
 };

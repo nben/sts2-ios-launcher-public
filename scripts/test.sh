@@ -14,7 +14,9 @@ if ! "$python" -m unittest discover -s tests -p 'test_*.py' > .work/logs/python-
     echo 'Python tests failed. See .work/logs/python-tests.log' >&2
     exit 1
 fi
-for project in STS2Mobile.Steam.Tests STS2Mobile.Platform.Tests ModWeaver.Tests GamePatcher.Tests GamePack.Tests; do
+# The list the patcher embeds is the one the host's current sources make.
+scripts/list-game-references.sh --check
+for project in STS2Mobile.Steam.Tests STS2Mobile.Platform.Tests ModWeaver.Tests GamePatcher.Tests GamePack.Tests HarmonyEdit.Tests; do
     log=".work/logs/$project.log"
     if ! dotnet test "tests/$project" > "$log" 2>&1; then
         echo "$project failed. See $log" >&2
@@ -22,7 +24,7 @@ for project in STS2Mobile.Steam.Tests STS2Mobile.Platform.Tests ModWeaver.Tests 
     fi
     grep -E '^(Passed|Failed)!' "$log"
 done
-# A console app, so it can also run under NativeAOT (see its project file).
+# A console app, not a test project, so dotnet test does not run it.
 log=.work/logs/SteamWire.Tests.log
 if ! dotnet run --project tests/SteamWire.Tests > "$log" 2>&1; then
     echo "SteamWire.Tests failed. See $log" >&2

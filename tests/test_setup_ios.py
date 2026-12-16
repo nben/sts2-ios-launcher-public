@@ -1,3 +1,6 @@
+import os
+import platform
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -19,88 +22,6 @@ class SetupTests(unittest.TestCase):
         (managed / "sts2.dll").write_bytes(b"assembly fixture")
         (contents / "Resources/Slay the Spire 2.pck").write_bytes(b"pack fixture")
         return contents
-
-    def built_in_spec(self, url="<release>/Mod.dll"):
-        import hashlib
-        return {"builtin_mods": {"Mod": {"version": "1", "local_stand_in": "stand-in", "files": {
-            "Mod.dll": {"url": url, "sha256": hashlib.sha256(b"mod").hexdigest()}}}}}
-
-    def test_built_in_mod_comes_from_its_local_stand_in_until_released(self):
-        (self.root / "stand-in").mkdir()
-        (self.root / "stand-in/Mod.dll").write_bytes(b"mod")
-        with patch.object(setup, "ROOT", self.root), patch.object(setup, "BUILTIN_MODS", self.root / "out"):
-            setup.provision_builtin_mods(self.built_in_spec())
-        self.assertEqual((self.root / "out/Mod.dll").read_bytes(), b"mod")
-
-    def relay(self, environment, local=None):
-        (self.root / "out").mkdir(exist_ok=True)
-        (self.root / "out/QuickMatch.dll").write_bytes(b"mod")
-        (self.root / "out/QuickMatchRelay.cfg").unlink(missing_ok=True)
-        if local is not None:
-            (self.root / "QuickMatchRelay.cfg").write_text(local)
-        with patch.object(setup, "ROOT", self.root), patch.object(setup, "BUILTIN_MODS", self.root / "out"), \
-                patch.object(setup, "RELAY_FILE", self.root / "QuickMatchRelay.cfg"), patch.dict(setup.os.environ, environment, clear=True):
-            setup.provision_quickmatch_relay()
-        relay = self.root / "out/QuickMatchRelay.cfg"
-        return relay.read_text() if relay.is_file() else None
-
-    def test_quickmatch_relay_is_chosen_at_build_time(self):
-        self.assertIsNone(self.relay({}))
-        self.assertEqual(self.relay({}, local="relay = https://own.example.test\n"), "relay = https://own.example.test\n")
-        self.assertEqual(self.relay({"QUICKMATCH_RELAY": "wss://env.example.test/"}), "relay = wss://env.example.test\n")
-        for bad in ("http://plain.example.test", "wss://example.test:8443", "wss://a@example.com", "wss://example.test/path",
-                    "wss://10.0.0.1", "wss://example.test:notaport"):
-            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "QUICKMATCH_RELAY"):
-                self.relay({"QUICKMATCH_RELAY": bad})
-
-    def test_relay_file_is_checked_as_the_app_reads_it(self):
-        good = "# QuickMatch relay\nrelay = https://Own.Example.test:443/\nenabled = true\n"
-        self.assertEqual(self.relay({}, local=good), "relay = https://own.example.test\n")
-        self.assertIsNone(self.relay({}, local="relay = wss://own.example.test\nenabled = off\n"))
-        self.assertIsNone(self.relay({}, local="# no relay yet\nenabled = true\n"))
-        for bad in (
-            "relay = http://plain.example.test\n",
-            "relay = wss://own.example.test:8443\n",
-            "relay = wss://own.example.test/v1/relay\n",
-            "relay = wss://user@own.example.test\n",
-            "relay = wss://192.168.1.10\n",
-            "relay = wss://localhost\n",
-            "relay = https://a.example.test\nrelay = https://b.example.test\n",
-            "relay https://own.example.test\n",
-            "relay = https://own.example.test\nenabled = maybe\n",
-            "relay = https://own.example.test\nport = 443\n",
-        ):
-            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "QuickMatchRelay.cfg line"):
-                self.relay({}, local=bad)
-
-    def test_the_environment_wins_over_the_file(self):
-        self.assertEqual(
-            self.relay({"QUICKMATCH_RELAY": "wss://env.example.test"}, local="relay = https://own.example.test\n"),
-            "relay = wss://env.example.test\n",
-        )
-
-    def test_built_in_mod_with_no_release_and_no_stand_in_is_left_out(self):
-        (self.root / "out").mkdir()
-        (self.root / "out/Mod.dll").write_bytes(b"from an earlier setup")
-        with patch.object(setup, "ROOT", self.root), patch.object(setup, "BUILTIN_MODS", self.root / "out"):
-            setup.provision_builtin_mods(self.built_in_spec())
-        self.assertFalse((self.root / "out").exists())
-
-    def test_built_in_mod_that_differs_from_its_pin_stops(self):
-        (self.root / "stand-in").mkdir()
-        (self.root / "stand-in/Mod.dll").write_bytes(b"other")
-        with patch.object(setup, "ROOT", self.root), patch.object(setup, "BUILTIN_MODS", self.root / "out"):
-            with self.assertRaisesRegex(ValueError, "does not match its pin"):
-                setup.provision_builtin_mods(self.built_in_spec())
-
-    def test_released_built_in_mod_is_downloaded(self):
-        (self.root / "cache").mkdir()
-        (self.root / "cache/Mod.dll").write_bytes(b"mod")
-        with patch.object(setup, "ROOT", self.root), patch.object(setup, "BUILTIN_MODS", self.root / "out"), \
-                patch.object(setup, "download", return_value=self.root / "cache/Mod.dll") as download:
-            setup.provision_builtin_mods(self.built_in_spec("https://example.invalid/Mod.dll"))
-        download.assert_called_once()
-        self.assertEqual((self.root / "out/Mod.dll").read_bytes(), b"mod")
 
     def test_accepts_game_folder_app_contents_and_managed_directory(self):
         contents = self.game(self.root / "Steam Library/game")
@@ -128,11 +49,12 @@ class SetupTests(unittest.TestCase):
         contents = self.game(self.root / "Game")
         pack = contents / "Resources/Slay the Spire 2.pck"
         dll = contents / "Resources/data_sts2_macos_arm64/sts2.dll"
+        other = {"version": "other", "pack_sha256": "0" * 64, "assembly_sha256": setup.digest(dll)}
         spec = {"version": "test", "pack_sha256": setup.digest(pack), "assembly_sha256": setup.digest(dll)}
-        setup.check_game(contents, spec)
+        self.assertIs(setup.check_game(contents, [other, spec]), spec)
         pack.write_bytes(b"changed")
-        with self.assertRaisesRegex(ValueError, "Unsupported game input"):
-            setup.check_game(contents, spec)
+        with self.assertRaisesRegex(ValueError, "Unsupported game input.*vother or vtest"):
+            setup.check_game(contents, [other, spec])
         self.assertEqual(pack.read_bytes(), b"changed")
 
     def test_rejects_unsafe_archive_paths(self):
@@ -205,6 +127,29 @@ class SetupTests(unittest.TestCase):
             (source / "staged/library.dll").write_bytes(b"compiled")
             (source / "icon.png").write_bytes(b"generated")
             self.assertEqual(before, setup.source_fingerprint([source]))
+
+
+@unittest.skipUnless(platform.system() == "Darwin" and platform.machine() == "arm64", "setup.sh runs on Apple silicon only")
+class BootstrapDownloadTests(unittest.TestCase):
+    def test_a_download_that_fails_its_checksum_is_never_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "setup.sh").write_bytes((Path(__file__).resolve().parents[1] / "setup.sh").read_bytes())
+            (root / "bin").mkdir()
+            curl = root / "bin/curl"
+            curl.write_text('#!/bin/sh\nwhile [ "$1" != --output ]; do shift; done\nprintf tampered > "$2"\n')
+            curl.chmod(0o755)
+            result = subprocess.run(
+                ["/bin/bash", str(root / "setup.sh")],
+                env={**os.environ, "PATH": f"{root / 'bin'}:/usr/bin:/bin"},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("does not match its checksum", result.stderr)
+            self.assertEqual(list((root / ".tools/cache").iterdir()), [])
+            self.assertFalse((root / ".tools/uv/uv").exists())
 
 
 if __name__ == "__main__":

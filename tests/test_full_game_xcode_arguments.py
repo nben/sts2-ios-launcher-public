@@ -1,12 +1,15 @@
 import struct
+import tracemalloc
 import unittest
 import zlib
 from pathlib import Path
 
 from prepare_full_game_xcode import (
+    FACE_ID_PURPOSE,
     MICROPHONE_PURPOSE,
     NATIVE_UNITS,
     SCENE_DELEGATE_CLASS,
+    accept_zip_documents,
     add_build_file,
     adopt_scene_lifecycle,
     fill_purpose_strings,
@@ -73,10 +76,6 @@ class NativeUnitTests(unittest.TestCase):
         ids = [identifier for pair in NATIVE_UNITS.values() for identifier in pair[:2]]
         self.assertEqual(len(ids), len(set(ids)))
         sources = text[text.index("isa = PBXSourcesBuildPhase") :]
-        self.assertIn("power_state.mm", NATIVE_UNITS)
-        self.assertIn("game_files.mm", NATIVE_UNITS)
-        self.assertIn("setup_overlay.mm", NATIVE_UNITS)
-        self.assertIn("voice_audio.mm", NATIVE_UNITS)
         for name, (_, build_id, _) in NATIVE_UNITS.items():
             self.assertIn(f"{build_id} /* {name} in Sources */,", sources)
 
@@ -165,6 +164,35 @@ class AppIconTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             opaque_png(b"not a png")
 
+    def test_truncated_or_malformed_chunks_are_refused(self):
+        icon = png(1, [bytes(4)], 6)
+        header_length = 8 + 8 + 13 + 4
+        for data in (icon[:-6], icon[:12], icon[: header_length - 2], icon[:8] + struct.pack(">I4s", 5, b"IHDR") + bytes(9)):
+            with self.subTest(length=len(data)), self.assertRaisesRegex(ValueError, "Corrupt"):
+                opaque_png(data)
+
+    def test_pixel_data_larger_than_the_header_says_is_refused_without_inflating_it(self):
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+        def icon(width: int, height: int, pixels: bytes) -> bytes:
+            header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+        bomb = icon(1, 1, zlib.compress(bytes(64 * 1024 * 1024)))
+        tracemalloc.start()
+        try:
+            with self.assertRaisesRegex(ValueError, "Corrupt"):
+                opaque_png(bomb)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 4 * 1024 * 1024)
+        with self.assertRaisesRegex(ValueError, "Corrupt"):
+            opaque_png(icon(1, 1, b"not zlib"))
+        with self.assertRaisesRegex(ValueError, "at most 1024"):
+            opaque_png(icon(4096, 4096, zlib.compress(bytes(5))))
+
     def test_a_project_without_the_icon_catalog_is_refused(self):
         with self.assertRaises(ValueError):
             use_app_store_launch_packaging(PROJECT, {})
@@ -178,13 +206,12 @@ class InfoPropertyTests(unittest.TestCase):
             "NSMicrophoneUsageDescription": "Unused",
             "UIRequiresFullScreen": True,
         }
-        fill_purpose_strings(properties, with_voice=False)
-        self.assertEqual(properties, {"UIRequiresFullScreen": True})
-
-    def test_voice_build_says_what_the_microphone_is_for(self):
-        properties = {"NSMicrophoneUsageDescription": "", "NSCameraUsageDescription": ""}
-        fill_purpose_strings(properties, with_voice=True)
-        self.assertEqual(properties, {"NSMicrophoneUsageDescription": MICROPHONE_PURPOSE})
+        fill_purpose_strings(properties)
+        self.assertEqual(properties, {
+            "UIRequiresFullScreen": True,
+            "NSMicrophoneUsageDescription": MICROPHONE_PURPOSE,
+            "NSFaceIDUsageDescription": FACE_ID_PURPOSE,
+        })
 
 
 class SceneLifecycleTests(unittest.TestCase):
@@ -211,23 +238,23 @@ class SceneLifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adopt_scene_lifecycle({"UIApplicationSceneManifest": {"UIApplicationSupportsMultipleScenes": True}})
 
-    def test_the_declared_class_is_the_one_the_native_unit_implements(self):
-        source = (Path(__file__).resolve().parents[1] / "src/STS2Mobile.FullGame/native/scene_lifecycle.mm").read_text()
-        self.assertIn("scene_lifecycle.mm", NATIVE_UNITS)
-        self.assertIn(f"@implementation {SCENE_DELEGATE_CLASS}\n", source)
-        self.assertIn(f"@interface {SCENE_DELEGATE_CLASS} : UIResponder <UIWindowSceneDelegate>", source)
+class ZipDocumentTests(unittest.TestCase):
+    def test_zip_files_are_accepted_as_a_copy_without_becoming_the_default_app(self):
+        properties = {"LSSupportsOpeningDocumentsInPlace": False}
+        accept_zip_documents(properties)
+        [document] = properties["CFBundleDocumentTypes"]
+        self.assertEqual(document["LSItemContentTypes"], ["public.zip-archive"])
+        self.assertEqual(document["LSHandlerRank"], "Alternate")
+        self.assertIs(properties["LSSupportsOpeningDocumentsInPlace"], False)
+        again = dict(properties)
+        accept_zip_documents(again)
+        self.assertEqual(again, properties)
 
-
-class ModImportPickerTests(unittest.TestCase):
-    def test_the_managed_host_looks_up_functions_the_native_unit_exports(self):
-        root = Path(__file__).resolve().parents[1]
-        native = (root / "src/STS2Mobile.FullGame/native/mod_import.mm").read_text()
-        managed = (root / "src/STS2Mobile.Platform/FilesPicker.cs").read_text()
-        self.assertIn("mod_import.mm", NATIVE_UNITS)
-        for name in ("sts2_mod_import_pick", "sts2_mod_import_poll"):
-            self.assertIn(f'extern "C" __attribute__((visibility("default"))) int {name}(', native)
-            self.assertIn(f'NativeExports.Find("{name}")', managed)
-            self.assertIn(f"(void *)&{name}", native)
+    def test_other_document_types_or_opening_in_place_are_refused(self):
+        with self.assertRaises(ValueError):
+            accept_zip_documents({"CFBundleDocumentTypes": [{"LSItemContentTypes": ["public.data"]}]})
+        with self.assertRaises(ValueError):
+            accept_zip_documents({"LSSupportsOpeningDocumentsInPlace": True})
 
 
 class StripTests(unittest.TestCase):

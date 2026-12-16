@@ -4,12 +4,12 @@ using STS2Mobile.GamePatcher;
 namespace STS2Mobile.GamePatcher.Tests;
 
 /// <summary>
-/// Tolerant mode on the real game. A build with no profile is stood in for by v0.111.0 itself and by copies with one method renamed,
-/// since no other build's files are on this Mac. Skipped where there is no Steam install of v0.111.0.
+/// Tolerant mode on the real game. A build with no profile is stood in for by the installed tested build itself and by copies with
+/// one method renamed, since no untested build's files are on this Mac. Skipped where there is no install of a tested build.
 /// </summary>
 public sealed class UntestedBuildTests : IDisposable
 {
-    private const string PlayedSha256 = "4897d2067b695faf5d193a5e0e4ab763c62c75b157f6f6e6c75ecd2b1c4a800a";
+    private static string PlayedSha256 => InstalledGameTests.PlayedSha256;
     private readonly string _work = Directory.CreateTempSubdirectory("untested-build-").FullName;
 
     public void Dispose() => Directory.Delete(_work, recursive: true);
@@ -20,8 +20,8 @@ public sealed class UntestedBuildTests : IDisposable
         string game = Path.Combine(_work, "game");
         string original = Path.Combine(game, STS2Mobile.GamePatcher.GameFolder.Original);
         Directory.CreateDirectory(original);
-        foreach (string name in GameProfile.Current.Inputs.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(original, name));
-        foreach (string name in GameProfile.Current.Unchanged.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(game, name));
+        foreach (string name in InstalledGame.Profile!.Inputs.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(original, name));
+        foreach (string name in InstalledGame.Profile.Unchanged.Keys) File.Copy(Path.Combine(InstalledGame.Data!, name), Path.Combine(game, name));
         if (change != null)
         {
             string assembly = Path.Combine(original, GameProfile.GameAssembly);
@@ -71,6 +71,17 @@ public sealed class UntestedBuildTests : IDisposable
     }
 
     [InstalledGameFact]
+    public void AGameWithoutTheUnlockCommandPlaysWithoutUnlockAll()
+    {
+        string game = GameFolder(module => module.GetType(UnlockAllPatch.Command).Name = "UnlockEverythingConsoleCmd");
+        var result = InstalledGame.WithoutBuiltIns(game).Run();
+        Assert.Equal(PreparationStatus.Prepared, result.Status);
+        var skipped = Assert.Single(result.Patches!, patch => !patch.Applied);
+        Assert.Equal(UnlockAllPatch.Name, skipped.Name);
+        Assert.Contains("UnlockConsoleCmd is not in this game version", skipped.Note);
+    }
+
+    [InstalledGameFact]
     public void APatchTheGameCannotRunWithoutRefusesWithAPlainMessageAndChangesNothing()
     {
         string game = GameFolder(module => Rename(module, "MegaCrit.Sts2.Core.Nodes.NGame", "InitializePlatform"));
@@ -98,7 +109,7 @@ public sealed class UntestedBuildTests : IDisposable
     public void ABuildRecordedAsTestedKeepsItsProfileSoADamagedFileIsRefused()
     {
         string game = GameFolder(module => Rename(module, "MegaCrit.Sts2.Core.Nodes.CommonUi.NCursorManager", "UpdateCursor"));
-        new InstalledBuild(InstalledBuild.BetaBranch, GameProfile.Current.Steam!.Manifest, 1, GameProfile.Current.Version, Tested: true).Write(game);
+        new InstalledBuild(InstalledBuild.BetaBranch, InstalledGame.Profile!.Steam!.Manifest, 1, InstalledGame.Profile.Version, Tested: true).Write(game);
         var result = InstalledGame.WithoutBuiltIns(game).Run();
         Assert.Equal(PreparationStatus.Refused, result.Status);
         Assert.Contains("sts2.dll", result.Message);
@@ -113,14 +124,15 @@ public sealed class UntestedBuildTests : IDisposable
         [
             "No second engine entry point", "Steam ownership checked by the launcher", "Steam Cloud through the launcher", "Player id from the signed-in account",
             "Player name from the signed-in account", "Saves in the app's Steam folder", "Links stay inside the app", "No desktop system report", "No desktop Steamworks start",
-            "No Steam Workshop check", "Mod code only from the app", "No Harmony at run time", "No gameplay metrics sent", "No logs or screenshots sent as feedback",
+            "No Steam Workshop check", "Only manifests the app published", "Mod code only from the app", "No Harmony in the game's assembly", "No gameplay metrics sent", "No logs or screenshots sent as feedback",
             "No LAN play", "Crash reporting SDK removed", "The game's web requests go through the app's guard", "Save upgrades without run-time JSON code",
             "Texture atlases read without run-time JSON code",
         ], steps.Where(step => step.Required).Select(step => step.Name));
         Assert.Equal(
         [
-            "No JIT warmup", "No Steam invite dialog", "Mods from the app's own folder", "Mods screen opens Files", "Fewer background loads at once, to bound memory",
-            "No mouse cursor", "A card let go below the play zone goes back", "The game fills the screen", "The game's version read from its folder",
+            "No JIT warmup", "No Steam invite dialog", "Unlock all from the launcher", "Mods from the app's own folder", "Mods screen opens Files", "Fewer background loads at once, to bound memory",
+            "No mouse cursor", "A card let go below the play zone goes back", "The game fills the screen", "The game keeps clear of the notch and the island",
+            "The game's version read from its folder",
         ], steps.Where(step => !step.Required).Select(step => step.Name));
     }
 }

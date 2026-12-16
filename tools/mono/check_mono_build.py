@@ -20,6 +20,8 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
 
 import mono_library as library  # noqa: E402
+import patch_fmod_file_thread  # noqa: E402
+import pinvoke_table  # noqa: E402
 from hashing import sha256_file  # noqa: E402
 
 OUT = ROOT / "analysis/full-game-mono"
@@ -28,10 +30,10 @@ UNSTRIPPED = OUT / "STS2Mobile.FullGame"
 AOT_OUTPUT = OUT / "tree/src/STS2Mobile.FullGame/.godot/mono/temp/obj/ExportRelease/ios-arm64/mobile"
 TOOL = HERE / "MonoBuildTool/bin/Debug/net10.0/MonoBuildTool"
 PINS = json.loads((ROOT / "tools/dependencies.json").read_text())["mono"]
-# The app's assemblies that use the game. Their references resolve only once the game is there, so they must not be AOT
-# compiled.
-INTERPRETED = ("STS2Mobile_GameHost", "STS2Mobile_GameAdapters")
-INTERPRETED_FILES = ("STS2Mobile.GameHost.dll", "STS2Mobile.GameAdapters.dll")
+# What must not be AOT compiled: the app's assemblies that use the game, whose references resolve only once the game is
+# there, and Harmony, whose code generation is proven only under the interpreter.
+INTERPRETED = ("STS2Mobile_GameHost", "STS2Mobile_GameAdapters", "0Harmony")
+INTERPRETED_FILES = ("STS2Mobile.GameHost.dll", "STS2Mobile.GameAdapters.dll", "0Harmony.dll")
 # What patches the game on the phone, before the game exists: nothing in these refers to it, and interpreting them is slow.
 PATCHER_MODULES = ("STS2Mobile_GamePatcher", "STS2Mobile_GamePack", "Mono_Cecil")
 AOT_MODULE = "_mono_aot_module_{}_info"
@@ -75,7 +77,7 @@ REMOVED_ASSEMBLIES = (
     "System.Runtime.InteropServices.JavaScript",
 )
 # What the app's assemblies may refer to that is not in the publish: the game's files arrive at run time.
-GAME_ASSEMBLIES = ("sts2", "SmartFormat", "SmartFormat.ZString", "Steamworks.NET", "0Harmony", "Sentry", "Sentry.Godot")
+GAME_ASSEMBLIES = ("sts2", "SmartFormat", "SmartFormat.ZString", "Steamworks.NET", "Sentry", "Sentry.Godot")
 GAME_FILES = ROOT / "analysis/game-files"
 # A stripped library has its exports and the system calls it imports, and no more.
 MOST_SYMBOLS_WHEN_STRIPPED = 5000
@@ -227,6 +229,69 @@ def game_assembly_hook(facts: Facts) -> list[str]:
     return report(None if start in library.init_functions(facts.data) else "the assembly hook is not installed when the library loads")
 
 
+def hot_reload(facts: Facts) -> list[str]:
+    stubs = [name for name in facts.symbols.code if name.startswith("_hot_reload_stub_")]
+    unpatched = [function for function in library.HOT_RELOAD_GENERATION_SITES
+                 if library.functions_called(facts.data, facts.symbols, function).count(library.HOT_RELOAD_GENERATION_SHIM) != 1]
+    checks_left = []
+    for function, offsets in library.UPDATABLE_SITES.items():
+        called = library.functions_called(facts.data, facts.symbols, function)
+        if library.UPDATABLE_CHECK in called or called.count(library.UPDATABLE_SHIM) != len(offsets):
+            checks_left.append(function)
+    optimized = subprocess.run(
+        [str(TOOL), "check-optimized", *map(str, sorted(PUBLISH.glob("*.dll")))],
+        capture_output=True, text=True, env=os.environ | {"DOTNET_ROOT": str(ROOT / "tools/ios-dotnet")},
+    )
+    unoptimized = (
+        [line for line in (optimized.stdout + optimized.stderr).splitlines() if line] or ["optimization check failed"]
+        if optimized.returncode
+        else []
+    )
+    return report(
+        None if "_hot_reload_apply_changes" in facts.symbols.code else "the hot reload component is not linked",
+        f"the hot reload stub is linked ({stubs[0]})" if stubs else None,
+        None if sha256_file(PUBLISH / library.HOT_RELOAD_COMPONENT) == PINS["hot_reload_component_sha256"]
+        else f"{library.HOT_RELOAD_COMPONENT} is not the pinned one",
+        f"thread generation reads not moved to the shim in {', '.join(unpatched)}" if unpatched else None,
+        None if struct.unpack_from("<2I", facts.data, facts.symbols.function(library.REFLECTION_GENERATION)[0]) == library.RETURN_ZERO
+        else "reflection objects are dropped at each hot reload update",
+        f"assemblies from the data folder cannot take updates in {', '.join(checks_left)}" if checks_left else None,
+        f"embedded assemblies built with optimizations off: {', '.join(unoptimized)}" if unoptimized else None,
+    )
+
+
+def access_checks(facts: Facts) -> list[str]:
+    left = []
+    for check, shim, sites in ((library.METHOD_ACCESS_CHECK, library.METHOD_ACCESS_SHIM, library.METHOD_ACCESS_SITES),
+                               (library.FIELD_ACCESS_CHECK, library.FIELD_ACCESS_SHIM, library.FIELD_ACCESS_SITES)):
+        for function, offsets in sites.items():
+            called = library.functions_called(facts.data, facts.symbols, function)
+            if check in called or called.count(shim) != len(offsets):
+                left.append(function)
+    return report(f"Mono's own access check left in {', '.join(left)}" if left else None)
+
+
+def network_check(facts: Facts) -> list[str]:
+    """.NET's AOT stubs and the override table reach the four network functions only through network_check.c's wrappers."""
+    stubs = [name for name in facts.symbols.code if name.startswith("wrapper_managed_to_native_Interop_Sys_")]
+    called = {stub: library.functions_called(facts.data, facts.symbols, stub) for stub in stubs}
+    table = (OUT / "pinvoke-table.c").read_text()
+    problems = []
+    for function, wrapper in pinvoke_table.NETWORK_WRAPPERS.items():
+        direct = [stub for stub, names in called.items() if f"_{function}" in names]
+        if direct:
+            problems.append(f"{direct[0]} calls {function} directly")
+        if not any(f"_{wrapper}" in names for names in called.values()):
+            problems.append(f"no AOT stub calls {wrapper}")
+        if f"_{function}" not in library.functions_called(facts.data, facts.symbols, f"_{wrapper}"):
+            problems.append(f"{wrapper} does not call {function}")
+        if f'"libSystem.Native", "{function}", (void *){wrapper} }}' not in table:
+            problems.append(f"the override table does not send {function} to {wrapper}")
+    if f'"{pinvoke_table.NETWORK_LIBRARY}", "{pinvoke_table.NETWORK_INSTALL}", (void *){pinvoke_table.NETWORK_INSTALL} }}' not in table:
+        problems.append(f"the override table lacks {pinvoke_table.NETWORK_INSTALL}, so the app cannot install its check")
+    return problems
+
+
 def texture_encoder(facts: Facts) -> list[str]:
     """In the library, reached through the override table, with none of astc-encoder's symbols for the engine's copy to meet."""
     facts.symbols.function("_sts2_texture_encoder_convert")  # raises if it is not there
@@ -246,22 +311,44 @@ def loaded_bytes_hash(data) -> str:
 VOICE_FUNCTIONS = (
     "sts2_voice_capture_state", "sts2_voice_request_permission", "sts2_voice_start_capture", "sts2_voice_stop_capture",
     "sts2_voice_capture_status", "sts2_voice_read", "sts2_voice_queued", "sts2_voice_play", "sts2_voice_stop_output",
-    "sts2_voice_route", "sts2_voice_last_error", "sts2_voice_audio_state",
+    "sts2_voice_route", "sts2_voice_last_error",
 )
-VOICE_MOD = ROOT / ".tools/builtin-mods/QuickMatch.dll"
 
 
 def voice_audio(facts: Facts) -> list[str]:
-    """The app exports every voice function, and says what the microphone is for exactly when it carries QuickMatch."""
+    """The app exports every voice function, and says what the microphone is for for imported mods."""
     exported = set(run(["nm", "-g", "-U", "-j", str(facts.app / "FullGame")]).split())
     with (facts.app / "Info.plist").open("rb") as handle:
         purpose = plistlib.load(handle).get("NSMicrophoneUsageDescription")
-    with_voice = VOICE_MOD.is_file()
     return report(
         *(f"the app does not export {name}" for name in VOICE_FUNCTIONS if "_" + name not in exported),
-        None if bool(purpose) == with_voice else
-        ("the app with QuickMatch has no microphone text" if with_voice else "the app without QuickMatch asks for the microphone"),
+        None if purpose else "the app has no microphone purpose string",
     )
+
+
+WATCH_FUNCTIONS = (
+    "sts2_gpu_errors", "sts2_gpu_picture_stopped", "sts2_gestures_state", "sts2_overlay_shown",
+    "sts2_orientation_set", "sts2_defer_edges_set", "sts2_screen_side_inset", "sts2_screen_top_inset",
+    "sts2_safe_area_state",
+    "sts2_haptic_impact", "sts2_haptic_notify",
+    "sts2_appearance_system_is_dark", "sts2_appearance_set_override", "sts2_appearance_override",
+    "sts2_mod_import_pick", "sts2_mod_import_poll", "sts2_mod_import_poll_incoming", "sts2_share_file",
+)
+
+
+def native_exports(facts: Facts) -> list[str]:
+    """The app exports every native function the managed host looks up by name (NativeExports.Find)."""
+    exported = set(run(["nm", "-g", "-U", "-j", str(facts.app / "FullGame")]).split())
+    return report(*(f"the app does not export {name}" for name in WATCH_FUNCTIONS if "_" + name not in exported))
+
+
+def fmod_file_thread(facts: Facts) -> list[str]:
+    """The FMOD extension in the app carries the file thread fix (tools/patch_fmod_file_thread.py)."""
+    framework = facts.app / "Frameworks/libGodotFmod.ios.template_release.universal.framework"
+    library_file = framework / "libGodotFmod.ios.template_release.universal"
+    if not library_file.is_file():
+        return ["the app has no FMOD extension library"]
+    return report(None if patch_fmod_file_thread.is_patched(library_file.read_bytes()) else "the FMOD file thread is not patched")
 
 
 def size_steps(facts: Facts) -> list[str]:
@@ -280,7 +367,7 @@ def assemblies_present(facts: Facts) -> list[str]:
     """Everything the app's assemblies refer to is in the publish, and when the game's files are here, the same for the game."""
     game = [*sorted(GAME_FILES.glob("*.dll")), *sorted((GAME_FILES / "original").glob("*.dll"))]
     roots = [*sorted(PUBLISH.glob("STS2Mobile.*.dll")), *game]
-    # The built-in mods (QuickMatch) are woven at preparation and load from the game's folder too.
+    # The catalogued mods are woven at preparation and load from the game's folder too.
     built_in = [entry["id"] for entry in json.loads((ROOT / "mods/builtin.json").read_text())["mods"]]
     command = [str(TOOL), "check-assembly-references", str(PUBLISH), ",".join([*GAME_ASSEMBLIES, *built_in]), *map(str, roots)]
     result = subprocess.run(command, capture_output=True, text=True, env=os.environ | {"DOTNET_ROOT": str(ROOT / "tools/ios-dotnet")})
@@ -292,6 +379,16 @@ def assemblies_present(facts: Facts) -> list[str]:
 def signature(facts: Facts) -> list[str]:
     result = subprocess.run(["codesign", "--verify", str(facts.app)], capture_output=True, text=True)
     return report(None if result.returncode == 0 else f"the app's signature is not valid: {result.stderr.strip()}")
+
+
+def unsigned_signing_files(facts: Facts) -> list[str]:
+    problems = []
+    for path in facts.app.rglob("*"):
+        if path.suffix.lower() in (".mobileprovision", ".provisionprofile") or (
+            path.parent == facts.app and path.name in ("_CodeSignature", "CodeResources")
+        ):
+            problems.append(str(path.relative_to(facts.app)))
+    return problems
 
 
 PACK_TARGETS = ROOT / "tools/ios-dotnet/packs/Microsoft.NET.Runtime.LibraryBuilder.Sdk" / PINS["runtime_version"] / "Sdk/AppleBuild.targets"
@@ -309,8 +406,13 @@ CHECKS = [
     ("startup mode and full+interp", startup_mode),
     ("pinned runtime, app contents", runtime_and_app),
     ("game assembly hook installed at load", game_assembly_hook),
+    ("hot reload component linked, every thread sees updates, reflection objects kept, mods updatable, embedded assemblies optimized", hot_reload),
+    ("IgnoresAccessChecksTo covers protected members", access_checks),
+    (".NET's name lookup and connects go through the network check", network_check),
     ("texture encoder linked, its internals hidden", texture_encoder),
-    ("voice audio exported, microphone text with QuickMatch", voice_audio),
+    ("voice audio exported, microphone purpose set", voice_audio),
+    ("FMOD file thread leaves the file's reference count alone", fmod_file_thread),
+    ("native functions the host looks up exported", native_exports),
     ("library stripped, unused assemblies removed", size_steps),
     ("what the app and the game refer to is present", assemblies_present),
 ]
@@ -319,9 +421,12 @@ CHECKS = [
 def check(app: Path, require_signature: bool = True) -> int:
     """Print one line per check. Return the number of checks that failed."""
     facts = Facts(app)
-    checks = CHECKS + ([("app signature", signature)] if require_signature else [])
+    if require_signature:
+        signing_check = ("app signature", signature)
+    else:
+        signing_check = ("no provisioning profiles or app signature resources", unsigned_signing_files)
     failed = 0
-    for name, function in checks:
+    for name, function in [*CHECKS, signing_check]:
         try:
             problems = function(facts)
         except library.MonoBuildError as error:  # for example a symbol the library should have

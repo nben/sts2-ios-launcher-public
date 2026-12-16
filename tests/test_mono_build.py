@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/mono"))
@@ -48,12 +49,10 @@ def code_fixture():
 
 class RemovedAssemblyTests(unittest.TestCase):
     def test_what_is_only_named_in_strings_or_needed_stays(self):
-        # protobuf-net.Core asks for protobuf-net by name. The patcher needs Mono.Cecil, and not its symbol readers.
+        # protobuf-net.Core asks for protobuf-net by name, and the patcher needs Mono.Cecil.
         removed = check_mono_build.REMOVED_ASSEMBLIES
         self.assertNotIn("protobuf-net", removed)
         self.assertNotIn("Mono.Cecil", removed)
-        self.assertIn("Mono.Cecil.Mdb", removed)
-        self.assertIn("Mono.Cecil.Pdb", removed)
 
     def test_the_publish_gets_the_list_as_one_property(self):
         # A plain semicolon would end the -p: value on the command line.
@@ -77,6 +76,27 @@ class BinaryPatchTests(unittest.TestCase):
         with self.assertRaisesRegex(library.MonoBuildError, "Expected"):
             library.patch_key_from_id(data, symbols)
 
+    def reflection_generation_fixture(self):
+        # The function as linked, then the next one, which ends its range.
+        code = (0xD00C50A8, 0x912EA108, 0xF9400108, 0xF9401900, 0xD61F0000)
+        data = bytearray(0x100)
+        struct.pack_into(f"<{len(code)}I", data, 0x40, *code)
+        symbols = library.Symbols(f"0000000000000040 t {library.REFLECTION_GENERATION}\n0000000000000054 t _next")
+        return data, symbols
+
+    def test_reflection_generation_returns_zero(self):
+        data, symbols = self.reflection_generation_fixture()
+        original = bytes(data)
+        self.assertEqual(library.patch_reflection_generation(data, symbols), 0x40)
+        self.assertEqual(struct.unpack_from("<2I", data, 0x40), library.RETURN_ZERO)
+        self.assertEqual(data[:0x40] + data[0x48:], original[:0x40] + original[0x48:])
+
+    def test_reflection_generation_refuses_other_code(self):
+        data, symbols = self.reflection_generation_fixture()
+        struct.pack_into("<I", data, 0x4C, 0xF9401D00)  # ldr x0, [x8, #0x38]: another entry of the table
+        with self.assertRaisesRegex(library.MonoBuildError, "Unexpected code"):
+            library.patch_reflection_generation(data, symbols)
+
     def test_class_init_calls_move_to_the_shim(self):
         data, symbols, _ = code_fixture()
         self.assertEqual(len(library.patch_class_init(data, symbols)), 3)
@@ -89,8 +109,83 @@ class BinaryPatchTests(unittest.TestCase):
         data, symbols, addresses = code_fixture()
         extra = addresses["_mono_interp_transform_method"] + 0x10
         struct.pack_into("<I", data, extra, bl(extra, addresses[library.CLASS_INIT]))
-        with self.assertRaisesRegex(library.MonoBuildError, "class-init calls"):
+        with self.assertRaisesRegex(library.MonoBuildError, "calls to _mono_runtime_class_init_full"):
             library.patch_class_init(data, symbols)
+
+    def updatable_fixture(self):
+        names = [library.UPDATABLE_CHECK, library.UPDATABLE_SHIM, *library.UPDATABLE_SITES, "_after"]
+        addresses = {name: 0x100 * (index + 1) for index, name in enumerate(names)}
+        data = bytearray(0x100 * (len(names) + 1))
+        for function, offsets in library.UPDATABLE_SITES.items():
+            for offset in offsets:
+                site = addresses[function] + offset
+                struct.pack_into("<I", data, site, bl(site, addresses[library.UPDATABLE_CHECK]))
+        nm = "\n".join(f"{address:016x} t {name}" for name, address in addresses.items())
+        return data, library.Symbols(nm), addresses
+
+    def test_updatable_checks_move_to_the_shim(self):
+        data, symbols, _ = self.updatable_fixture()
+        self.assertEqual(len(library.patch_updatable_assembly(data, symbols)), 3)
+        for function, offsets in library.UPDATABLE_SITES.items():
+            self.assertEqual(library.functions_called(data, symbols, function), [library.UPDATABLE_SHIM] * len(offsets))
+
+    def test_updatable_patch_refuses_a_missing_check(self):
+        data, symbols, addresses = self.updatable_fixture()
+        site = addresses["_hot_reload_no_inline"] + library.UPDATABLE_SITES["_hot_reload_no_inline"][1]
+        struct.pack_into("<I", data, site, BL_UNRELATED)
+        with self.assertRaisesRegex(library.MonoBuildError, "calls to _mono_assembly_is_jit_optimizer_disabled in _hot_reload_no_inline"):
+            library.patch_updatable_assembly(data, symbols)
+
+    def access_fixture(self):
+        checks = {library.METHOD_ACCESS_CHECK: library.METHOD_ACCESS_SITES, library.FIELD_ACCESS_CHECK: library.FIELD_ACCESS_SITES}
+        names = [*checks, library.METHOD_ACCESS_SHIM, library.FIELD_ACCESS_SHIM, *library.METHOD_ACCESS_SITES,
+                 *library.FIELD_ACCESS_SITES, "_after"]
+        addresses = {name: 0x4000 * (index + 1) for index, name in enumerate(names)}
+        data = bytearray(0x4000 * (len(names) + 1))
+        for check, sites in checks.items():
+            for function, offsets in sites.items():
+                for offset in offsets:
+                    site = addresses[function] + offset
+                    struct.pack_into("<I", data, site, bl(site, addresses[check]))
+        nm = "\n".join(f"{address:016x} t {name}" for name, address in addresses.items())
+        return data, library.Symbols(nm), addresses
+
+    def test_access_checks_move_to_the_shims(self):
+        data, symbols, _ = self.access_fixture()
+        self.assertEqual(len(library.patch_access_checks(data, symbols)), 3)
+        for shim, sites in ((library.METHOD_ACCESS_SHIM, library.METHOD_ACCESS_SITES), (library.FIELD_ACCESS_SHIM, library.FIELD_ACCESS_SITES)):
+            for function in sites:
+                self.assertEqual(library.functions_called(data, symbols, function), [shim])
+
+    def test_access_patch_refuses_a_second_check(self):
+        data, symbols, addresses = self.access_fixture()
+        site = addresses["_generate_code"] + 0x10
+        struct.pack_into("<I", data, site, bl(site, addresses[library.METHOD_ACCESS_CHECK]))
+        with self.assertRaisesRegex(library.MonoBuildError, "calls to _mono_method_can_access_method in _generate_code"):
+            library.patch_access_checks(data, symbols)
+
+    def generation_fixture(self):
+        names = [library.THREAD_KEY_READ + ".island", library.HOT_RELOAD_GENERATION_SHIM, *library.HOT_RELOAD_GENERATION_SITES, "_after"]
+        addresses = {name: 0x100 * (index + 1) for index, name in enumerate(names)}
+        data = bytearray(0x100 * (len(names) + 1))
+        for function, offset in library.HOT_RELOAD_GENERATION_SITES.items():
+            site = addresses[function] + offset
+            struct.pack_into("<I", data, site, bl(site, addresses[library.THREAD_KEY_READ + ".island"]))
+        nm = "\n".join(f"{address:016x} t {name}" for name, address in addresses.items())
+        return data, library.Symbols(nm), addresses
+
+    def test_thread_generation_reads_move_to_the_shim(self):
+        data, symbols, _ = self.generation_fixture()
+        self.assertEqual(len(library.patch_hot_reload_generation(data, symbols)), len(library.HOT_RELOAD_GENERATION_SITES))
+        for function in library.HOT_RELOAD_GENERATION_SITES:
+            self.assertEqual(library.functions_called(data, symbols, function), [library.HOT_RELOAD_GENERATION_SHIM])
+
+    def test_thread_generation_patch_refuses_a_moved_read(self):
+        data, symbols, addresses = self.generation_fixture()
+        function, offset = next(iter(library.HOT_RELOAD_GENERATION_SITES.items()))
+        struct.pack_into("<I", data, addresses[function] + offset, BL_UNRELATED)
+        with self.assertRaisesRegex(library.MonoBuildError, "thread generation read"):
+            library.patch_hot_reload_generation(data, symbols)
 
     def test_branch_decoding_handles_backward_calls(self):
         data = bytearray(16)
@@ -181,6 +276,21 @@ class SourceEditTests(unittest.TestCase):
         with self.assertRaisesRegex(library.MonoBuildError, "already"):
             library.game_mount_settings(host)
 
+    def test_network_calls_go_to_the_wrappers_once_and_repeatably(self):
+        source = "\tadrp x0, _a@PAGE\n\tbl _SystemNative_Connect\n\tbl _SystemNative_Connectx\n\tbl _SystemNative_SendMessage\n"
+        edited = library.wrap_network_calls(source, "System.Net.Sockets.dll.s")
+        self.assertEqual(edited, "\tadrp x0, _a@PAGE\n\tbl _sts2_connect\n\tbl _sts2_connectx\n\tbl _sts2_send_message\n")
+        self.assertEqual(library.wrap_network_calls(edited, "System.Net.Sockets.dll.s"), edited)
+
+    def test_network_call_edit_refuses_a_second_call_or_another_reference(self):
+        name = "System.Net.NameResolution.dll.s"
+        with self.assertRaisesRegex(library.MonoBuildError, "exactly one"):
+            library.wrap_network_calls("\tbl _SystemNative_GetHostEntryForName\n" * 2, name)
+        with self.assertRaisesRegex(library.MonoBuildError, "exactly one"):
+            library.wrap_network_calls("\tnop\n", name)
+        with self.assertRaisesRegex(library.MonoBuildError, "other than"):
+            library.wrap_network_calls("\tbl _SystemNative_GetHostEntryForName\n\t.quad _SystemNative_GetHostEntryForName\n", name)
+
     def test_alignment_edit_refuses_a_file_without_an_array(self):
         with self.assertRaisesRegex(library.MonoBuildError, "my.c"):
             library.align_bundled_resource("int x;\n", "my.c")
@@ -214,6 +324,16 @@ class LinkCommandTests(unittest.TestCase):
         link, _, _ = library.parse_link_commands(self.LOG)
         edited = library.add_link_sources(link, [Path("/x y/shim.c")])
         self.assertLess(edited.index("'/x y/shim.c'"), edited.index("/a/libmonosgen"))
+
+    def test_hot_reload_component_replaces_its_stub(self):
+        link = "xcrun clang -o lib.dylib '/p q/libmono-component-hot_reload-stub-static.a' /p/libmono-component-debugger-stub-static.a"
+        edited = library.link_hot_reload(link)
+        self.assertEqual(library.linked_archives(edited), [
+            Path("/p q/libmono-component-hot_reload-static.a"), Path("/p/libmono-component-debugger-stub-static.a")])
+
+    def test_hot_reload_needs_the_stub_once(self):
+        with self.assertRaises(library.MonoBuildError):
+            library.link_hot_reload("xcrun clang -o lib.dylib /p/libmono-component-hot_reload-static.a")
 
     def test_extra_sources_need_the_anchor(self):
         with self.assertRaises(library.MonoBuildError):
@@ -272,6 +392,14 @@ class PInvokeTableTests(unittest.TestCase):
         self.assertEqual(
             entries, [("libSystem.Native", "SystemNative_GetTimestamp"), ("libSystem.Native", "SystemNative_Write")]
         )
+
+    def test_the_network_check_is_reached_through_the_table(self):
+        declared = ["libsts2_network\tsts2_network_check_install", "libSystem.Native\tSystemNative_Connect"]
+        entries = pinvoke_table.table_entries(declared, {"libSystem.Native"}, {"SystemNative_Connect"})
+        self.assertEqual(entries, [("libSystem.Native", "SystemNative_Connect"), ("libsts2_network", "sts2_network_check_install")])
+        source = pinvoke_table.render(entries)
+        self.assertIn('{ "libSystem.Native", "SystemNative_Connect", (void *)sts2_connect }', source)
+        self.assertNotIn("SystemNative_Connect (void)", source)
 
     def test_generated_source_compiles_and_finds_every_entry(self):
         entries = [("libA", "fn_b"), ("libA", "fn_c"), ("libZ", "fn_a")]
@@ -360,6 +488,55 @@ class LibraryBuilderPackTests(unittest.TestCase):
         spec = json.loads(setup.MANIFEST.read_text())
         self.assertIn(spec["mono"]["runtime_version"], spec["downloads"]["library-builder"]["url"])
         self.assertIn("sha512", spec["downloads"]["library-builder"])
+
+
+class UnsignedAppTests(unittest.TestCase):
+    def test_profiles_and_app_signature_resources_are_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            framework_signature = app / "Frameworks/Audio.framework/_CodeSignature/CodeResources"
+            framework_signature.parent.mkdir(parents=True)
+            framework_signature.touch()
+            facts = SimpleNamespace(app=app)
+            self.assertEqual(check_mono_build.unsigned_signing_files(facts), [])
+
+            (app / "_CodeSignature").mkdir()
+            (app / "CodeResources").symlink_to("_CodeSignature/CodeResources")
+            (app / "embedded.mobileprovision").touch()
+            (app / "Frameworks/nested.provisionprofile").touch()
+            self.assertCountEqual(check_mono_build.unsigned_signing_files(facts), [
+                "_CodeSignature", "CodeResources", "embedded.mobileprovision", "Frameworks/nested.provisionprofile",
+            ])
+
+
+class VersionSettingsTests(unittest.TestCase):
+    def test_unset_keeps_the_exports_version(self):
+        self.assertEqual(build_mono.version_settings({}), [])
+
+    def test_release_version_and_build(self):
+        settings = build_mono.version_settings({"STS2_APP_VERSION": "0.2.1", "STS2_APP_BUILD": "17"})
+        self.assertEqual(settings, ["MARKETING_VERSION=0.2.1", "CURRENT_PROJECT_VERSION=17"])
+
+    def test_refuses_what_apple_does_not_accept(self):
+        for value in ("v0.2", "0.2-beta", "1.2.3.4", "1..2", "0.2 "):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                build_mono.version_settings({"STS2_APP_VERSION": value})
+
+
+class DeviceValuesTests(unittest.TestCase):
+    def test_device_values_that_could_change_other_build_settings_are_refused(self):
+        valid = {"team": "ABCDE12345", "dev_bundle_id": "org.example.dev", "device_udid": "0123-ABCD"}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".local").mkdir()
+            with patch.object(build_mono, "ROOT", root):
+                (root / ".local/device.json").write_text(json.dumps(valid))
+                self.assertEqual(build_mono.device_values("dev_bundle_id"), valid)
+                for key, value in (("team", "T CODE_SIGNING_ALLOWED=NO"), ("dev_bundle_id", "a.b OTHER=1"), ("device_udid", "x,name=Other")):
+                    with self.subTest(key=key):
+                        (root / ".local/device.json").write_text(json.dumps({**valid, key: value}))
+                        with self.assertRaisesRegex(ValueError, ".local/device.json"):
+                            build_mono.device_values("dev_bundle_id")
 
 
 if __name__ == "__main__":
