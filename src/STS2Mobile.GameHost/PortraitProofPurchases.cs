@@ -11,6 +11,47 @@ namespace STS2Mobile.GameHost;
 
 internal static partial class PortraitProof
 {
+    private static Rect2 ShopStockRect(Control item)
+    {
+        Rect2 r = CanvasRectOf(item.GetNodeOrNull<Control>("%Hitbox") ?? item);
+        return item.GetNodeOrNull<Control>("%CostLabel") is { } price && price.IsVisibleInTree()
+            ? r.Merge(CanvasRectOf(price)) : r;
+    }
+
+    private static float ShopTipPoints(SceneTree tree, Control owner)
+    {
+        float points = ProofPointsPerUnit(tree.Root);
+        return Descendants(tree.Root).OfType<Control>()
+            .Where(c => c.GetType().Name == "NHoverTipSet" && c.IsVisibleInTree() && Equals(Field(c, "_owner"), owner))
+            .SelectMany(c => Descendants(c).OfType<RichTextLabel>())
+            .Where(t => t.Name == "Description" && t.IsVisibleInTree() && t.GetParsedText().Length > 0)
+            .Select(t => t.GetThemeFontSize("normal_font_size") * t.GetGlobalTransformWithCanvas().Y.Length() * points)
+            .DefaultIfEmpty().Min();
+    }
+
+    private static bool StockClearOfHud(SceneTree tree, IEnumerable<Control> slots)
+    {
+        if (SafeAreaCanvas.IsPortrait || !LandscapeSafeArea.Measure(tree.Root).IsDesktopSized) return true;
+        float bar = CanvasRectOf(FindScreen(tree, "NTopBar")!.GetNode<Control>("%TopBarHp")).End.Y;
+        var icons = FindScreen(tree, "NRelicInventory")!.GetChildren().OfType<Control>()
+            .Select(VisibleRelicIcon).OfType<TextureRect>().Select(CanvasRectOf).ToArray();
+        return slots.Select(ShopStockRect).All(r => r.Position.Y >= bar && !icons.Any(icon => r.Intersects(icon)));
+    }
+
+    private static async Task<Rect2[]> DrawnTipsFor(SceneTree tree, Control owner)
+    {
+        Rect2[]? drawn = null;
+        void Measure() => drawn ??= Descendants(tree.Root).OfType<Control>()
+            .Where(c => c.GetType().Name == "NHoverTipSet" && c.IsVisibleInTree() && Equals(Field(c, "_owner"), owner))
+            .SelectMany(set => set.GetChildren().OfType<Control>())
+            .SelectMany(col => col.GetChildren().OfType<Control>()).Where(t => t.IsVisibleInTree())
+            .Select(CanvasRectOf).Where(r => r.HasArea()).ToArray();
+        RenderingServer.FramePostDraw += Measure;
+        try { await WaitFramesAsync(tree, 4); }
+        finally { RenderingServer.FramePostDraw -= Measure; }
+        return drawn ?? throw new InvalidOperationException("No frame was drawn for the selected item.");
+    }
+
     private static async Task RunShopPotionsAsync(SceneTree tree, NGame game, bool portrait)
     {
         ClearNextStepFile();
@@ -70,7 +111,7 @@ internal static partial class PortraitProof
         bool Browsing() => Gold() == startingGold && RelicCount(player) == startingRelics && startingBelt.SequenceEqual(Belt()) &&
             Equals(Model(relic), first) && Equals(Model(potion), second);
 
-        (bool Passed, string Detail) ShopLayoutClean(Control selectedSlot, Button? buyBtn)
+        async Task<(bool Passed, string Detail)> ShopLayoutClean(Control selectedSlot, Button? buyBtn)
         {
             Control inv = (Control)Prop(merchant, "Inventory")!;
             Control? rug = inv.GetNodeOrNull<Control>("%SlotsContainer");
@@ -78,53 +119,67 @@ internal static partial class PortraitProof
             bool armHidden = inv.GetNodeOrNull<CanvasItem>("MerchantHandContainer") is not { } hand || !hand.IsVisibleInTree();
             Rect2 buyRect = buyBtn != null && buyBtn.IsVisibleInTree() ? CanvasRectOf(buyBtn) : default;
             Rect2 backRect = inv.GetNodeOrNull<Control>("%BackButton") is { } back && back.IsVisibleInTree() ? CanvasRectOf(back) : default;
-            Rect2 priceRect = selectedSlot.GetNodeOrNull<Control>("%CostLabel") is { } pr && pr.IsVisibleInTree() ? CanvasRectOf(pr) : default;
-            Rect2[] tips = Descendants(game).OfType<Control>()
-                .Where(c => c.GetType().Name == "NHoverTipSet" && c.IsVisibleInTree() && Equals(Field(c, "_owner"), selectedSlot))
-                .SelectMany(set => set.GetChildren().OfType<Control>())
-                .SelectMany(col => col.GetChildren().OfType<Control>()).Where(t => t.IsVisibleInTree())
-                .Select(CanvasRectOf).Where(r => r.HasArea()).ToArray();
-            bool tipsClear = tips.Length > 0 && tips.All(t =>
-                (!buyRect.HasArea() || !t.Intersects(buyRect)) &&
-                (!backRect.HasArea() || !t.Intersects(backRect)) &&
-                (!priceRect.HasArea() || !t.Intersects(priceRect)));
+            Rect2[] tips = await DrawnTipsFor(tree, selectedSlot);
+            float font = ShopTipPoints(tree, selectedSlot);
+            Rect2[] stock = ShopSlots(tree).Select(ShopStockRect).ToArray();
+            Rect2 area = ScreenBounds(tree).Grow(1f);
+            bool buyClear = buyRect.HasArea() && area.Encloses(buyRect) && stock.All(r => !buyRect.Intersects(r)) &&
+                (!backRect.HasArea() || !buyRect.Intersects(backRect));
+            bool tipsClear = tips.Length > 0 && tips.All(t => area.Encloses(t) && stock.All(r => !t.Intersects(r)) &&
+                !t.Intersects(buyRect) && (!backRect.HasArea() || !t.Intersects(backRect)));
             if (!portrait)
             {
                 LandscapeSafeBounds safe = LandscapeSafeArea.Measure(tree.Root);
-                float colRight = safe.Left + LandscapeLayoutMath.ShopDetailColumnWidth(safe.Width);
-                bool buySized = buyRect.HasArea() && buyRect.Size.Y >= 126f;
-                bool buyInColumn = buyRect.HasArea() && buyRect.Position.X >= safe.Left && buyRect.End.X <= colRight + 2f &&
-                    (!backRect.HasArea() || !buyRect.Intersects(backRect));
-                bool landOk = armHidden && buySized && buyInColumn && tipsClear;
-                return (landOk, $"armHidden={armHidden} buyH={buyRect.Size.Y:F0} buyInCol={buyInColumn} tipsClear={tipsClear}");
+                float colRight = safe.Left + LandscapeLayoutMath.ShopDetailColumnWidth(safe);
+                bool buySized = buyRect.HasArea() && buyRect.Size.Y >= safe.TouchTarget - 1f;
+                bool buyInColumn = safe.IsDesktopSized || (buyRect.Position.X >= safe.Left && buyRect.End.X <= colRight + 2f);
+                bool landOk = armHidden && buySized && buyInColumn && buyClear && tipsClear && font >= 11f;
+                return (landOk, $"armHidden={armHidden} buy={buyRect} buyInCol={buyInColumn} buyClear={buyClear} " +
+                    $"tipsClear={tipsClear} font={font:F1}pt tips={string.Join(", ", tips)}");
             }
             Rect2 safeCanvas = tree.Root.GetFinalTransform().AffineInverse() * DisplayServer.GetDisplaySafeArea();
-            Rect2 StockRect(Control item)
-            {
-                Rect2 r = item.GetNodeOrNull<Control>("%Hitbox") is { } h ? CanvasRectOf(h) : CanvasRectOf(item);
-                return item.GetNodeOrNull<Control>("%CostLabel") is { } p && p.IsVisibleInTree() ? r.Merge(CanvasRectOf(p)) : r;
-            }
             bool colorlessInRug = rugRect.HasArea() && (rug?.GetNodeOrNull<Control>("ColorlessCards")?
                 .GetChildren().OfType<Control>().Where(c => c.IsVisibleInTree())
-                .All(c => StockRect(c).End.Y <= Math.Min(rugRect.End.Y, safeCanvas.End.Y) + 2f &&
-                    (!backRect.HasArea() || !StockRect(c).Intersects(backRect))) ?? true);
-            bool buyClear = buyRect.HasArea() && !buyRect.Intersects(StockRect(selectedSlot)) &&
-                (!backRect.HasArea() || !buyRect.Intersects(backRect)) && buyRect.End.Y <= safeCanvas.End.Y + 1f;
+                .All(c => ShopStockRect(c).End.Y <= Math.Min(rugRect.End.Y, safeCanvas.End.Y) + 2f &&
+                    (!backRect.HasArea() || !ShopStockRect(c).Intersects(backRect))) ?? true);
             bool ok = colorlessInRug && armHidden && buyClear && tipsClear;
-            return (ok, $"inRug={colorlessInRug} armHidden={armHidden} buyClear={buyClear} tipsClear={tipsClear}");
+            return (ok, $"inRug={colorlessInRug} armHidden={armHidden} buyClear={buyClear} tipsClear={tipsClear} font={font:F1}pt");
         }
 
+        if (!portrait && LandscapeSafeArea.Measure(tree.Root).IsDesktopSized)
+        {
+            int index = 0;
+            foreach (Control item in slots.Where(c => c.GetType().Name is "NMerchantRelic" or "NMerchantPotion"))
+            {
+                if (item == potion || item == relic || Model(item) == null) continue;
+                await Tap(item);
+                var layout = await ShopLayoutClean(item, PhoneChoiceConfirm.ShopBuyButton());
+                await Check($"shop-item-{++index}", Browsing() && PhoneChoiceConfirm.SelectedSlot() == item &&
+                    Localized(VisibleDescription(item)) && layout.Passed, $"item={Model(item)!.GetType().Name} {layout.Detail}");
+            }
+            var removal = inventory.GetNode<Control>("%SlotsContainer/MerchantCardRemoval");
+            var neighbor = slots.Where(s => s.GetType().Name == "NMerchantRelic").MaxBy(s => CentreOf(s).X)!;
+            await Tap(removal);
+            await Check("shop-removal", Browsing() && PhoneChoiceConfirm.SelectedSlot() == removal &&
+                !ShopStockRect(removal).Intersects(ShopStockRect(neighbor)),
+                $"removal={ShopStockRect(removal)} relic={ShopStockRect(neighbor)}");
+            if (neighbor != relic)
+            {
+                await Tap(neighbor);
+                await Check("shop-neighbor", Browsing() && PhoneChoiceConfirm.SelectedSlot() == neighbor,
+                    $"removal={ShopStockRect(removal)} relic={ShopStockRect(neighbor)}");
+            }
+        }
         await Tap(relic);
         string firstText = VisibleDescription(relic);
         int relicPrice = int.TryParse(relic.GetNode<Label>("%CostLabel").Text, out int rp) ? rp : 0;
         string expectedRelicBuy = STS2Mobile.Platform.PhoneActionPlacement.FormatShopBuyLabel(relicPrice, affordable: true, language);
         Button? relicBuy = PhoneChoiceConfirm.ShopBuyButton();
-        (bool relicLayoutOk, string relicLayoutDetail) = ShopLayoutClean(relic, relicBuy);
+        (bool relicLayoutOk, string relicLayoutDetail) = await ShopLayoutClean(relic, relicBuy);
         await Check("shop-browse-relic", Browsing() && PhoneChoiceConfirm.SelectedSlot() == relic && Localized(firstText) &&
             relicBuy != null && relicBuy.Text == expectedRelicBuy && Localized(relicBuy.Text) && relicLayoutOk,
             $"language={Prop(localization, "Language")} item={first.GetType().Name} gold={Gold()} buy={relicBuy?.Text ?? "none"} expected={expectedRelicBuy} {relicLayoutDetail} description={firstText}");
 
-        // Verify unaffordable localized label ("Need ..." / "...ゴールド必要") then restore gold for the purchase flow.
         player.GetType().GetProperty("Gold")!.SetValue(player, 0);
         await WaitFramesAsync(tree, 10);
         string expectedRelicNeed = STS2Mobile.Platform.PhoneActionPlacement.FormatShopBuyLabel(relicPrice, affordable: false, language);
@@ -152,7 +207,7 @@ internal static partial class PortraitProof
         string expectedPotionBuy = STS2Mobile.Platform.PhoneActionPlacement.FormatShopBuyLabel(price, affordable: true, language);
         bool buyVisible = potionBuy != null && potionBuy.Text == expectedPotionBuy && Localized(potionBuy.Text) &&
             tree.Root.GetVisibleRect().Encloses(CanvasRectOf(potionBuy));
-        (bool potionLayoutOk, string potionLayoutDetail) = ShopLayoutClean(potion, potionBuy);
+        (bool potionLayoutOk, string potionLayoutDetail) = await ShopLayoutClean(potion, potionBuy);
         await Check("shop-browse-potion", Browsing() && PhoneChoiceConfirm.SelectedSlot() == potion && priced && buyVisible && Localized(secondText) && potionLayoutOk,
             $"item={second.GetType().Name} price={priceLabel.Text} buy={potionBuy?.Text ?? "none"} gold={Gold()} {potionLayoutDetail} description={secondText}");
         await Tap(potionBuy!);
@@ -178,15 +233,65 @@ internal static partial class PortraitProof
         string ownedText = VisibleDescription(popup.GetNode<Control>("%HoverTipBounds"));
         Control discard = popup.GetNode<Control>("%DiscardButton");
         Rect2 discardRect = CanvasRectOf(discard);
+        if (PhoneHitArea.Of(discard) is { } discardPad) discardRect = discardRect.Merge(CanvasRectOf(discardPad));
         Rect2 popupRect = CanvasRectOf(popup);
-        bool popupSized = discardRect.Size.Y >= 126f;
+        Rect2 bottle = CanvasRectOf(holder);
+        var panel = popup.GetNode<TextureRect>("Container");
+        Rect2 panelRect = CanvasRectOf(panel);
+        float tip = panel.Material is ShaderMaterial material ? material.GetShaderParameter("tip").AsSingle() : 0.5f;
+        float arrowX = panelRect.Position.X + tip * panelRect.Size.X;
+        bool pointsAtBottle = Math.Abs(arrowX - bottle.GetCenter().X) < 8f;
+        float minButtonHeight = portrait ? LandscapeLayoutMath.MinTarget - 1f : LandscapeSafeArea.Measure(tree.Root).TouchTarget - 1f;
+        bool popupSized = discardRect.Size.Y >= minButtonHeight;
         bool popupSafe = portrait || (popupRect.Position.X >= LandscapeSafeArea.Measure(tree.Root).Left && popupRect.End.X <= LandscapeSafeArea.Measure(tree.Root).Right && popupRect.End.Y <= LandscapeSafeArea.Measure(tree.Root).Bottom);
         await Check("shop-inspect-owned", purchased.SequenceEqual(Belt()) && Gold() == startingGold - price &&
-            Localized(ownedText) && discard.IsVisibleInTree() && popupSized && popupSafe,
-            $"item={second.GetType().Name} slot={added} discardH={discardRect.Size.Y:F0} popupSafe={popupSafe} description={ownedText}");
+            Localized(ownedText) && discard.IsVisibleInTree() && popupSized && popupSafe && pointsAtBottle,
+            $"item={second.GetType().Name} slot={added} bottle={bottle} popup={popupRect} arrowX={arrowX:F1} centreX={bottle.GetCenter().X:F1} " +
+            $"discardH={discardRect.Size.Y:F0} popupSafe={popupSafe} description={ownedText}");
         await Tap(discard);
         await Check("shop-discard-owned", startingBelt.SequenceEqual(Belt()) && Gold() == startingGold - price &&
             FindScreen(tree, "NPotionPopup") == null, $"slot={added} occupied={Belt().Count(p => p != null)} gold={Gold()}");
+
+        if (!portrait && LandscapeSafeArea.Measure(tree.Root).IsDesktopSized)
+        {
+            await FillRelicInventoryAsync(tree, player, 30);
+            Call(merchant, "OpenInventory");
+            await WaitFramesAsync(tree, 100);
+            var stock = ShopSlots(tree);
+            foreach (string group in new[] { "CharacterCards", "ColorlessCards" })
+            {
+                Control card = stock.First(c => c.GetParent().Name == group && Descendants(c).OfType<Control>()
+                    .Any(n => n.GetType().Name == "NCard" && n.IsVisibleInTree()));
+                await Tap(card);
+                Control details = inventory.GetNode<Control>("PhoneShopCardDetail");
+                var rules = details.FindChild("CardRules", true, false) as RichTextLabel;
+                var scroll = details.GetNode<ScrollContainer>("Scroll");
+                await Check("shop-full-" + group, PhoneChoiceConfirm.SelectedSlot() == card && StockClearOfHud(tree, stock) &&
+                    rules != null && RulesVisible(rules, scroll) && stock.All(s => !ShopStockRect(s).Intersects(CanvasRectOf(details))),
+                    $"card={CanvasRect(card)} detail={CanvasRect(details)}");
+            }
+            await Tap(relic);
+            var layout = await ShopLayoutClean(relic, PhoneChoiceConfirm.ShopBuyButton());
+            await Check("shop-full-inventory", layout.Passed && PhoneChoiceConfirm.SelectedSlot() == relic &&
+                StockClearOfHud(tree, ShopSlots(tree)) && Gold() == startingGold - price,
+                $"relics={RelicCount(player)} gold={Gold()} {layout.Detail}");
+            int index = 0;
+            foreach (Control item in ShopSlots(tree).Where(c => c.GetType().Name == "NMerchantPotion" && Model(c) != null))
+            {
+                await Tap(item);
+                var offer = await ShopLayoutClean(item, PhoneChoiceConfirm.ShopBuyButton());
+                await Check($"shop-full-potion-{++index}", offer.Passed && PhoneChoiceConfirm.SelectedSlot() == item &&
+                    Localized(VisibleDescription(item)) && Gold() == startingGold - price,
+                    $"item={Model(item)!.GetType().Name} {offer.Detail}");
+            }
+        }
+    }
+
+    private static bool RulesVisible(RichTextLabel rules, ScrollContainer scroll)
+    {
+        float visible = CanvasRectOf(rules).Intersection(CanvasRectOf(scroll)).Size.Y;
+        float line = rules.GetContentHeight() * rules.GetGlobalTransformWithCanvas().Y.Length() / Math.Max(1, rules.GetLineCount());
+        return line > 0f && visible + 1f >= line;
     }
 
     private static async Task CheckShopCardsAsync(SceneTree tree, Control inventory, List<Control> slots, object player,
@@ -199,7 +304,7 @@ internal static partial class PortraitProof
                 Rules: card.GetNode<RichTextLabel>("%DescriptionLabel").GetParsedText());
         }).OrderByDescending(offer => offer.Rules.Length).ToArray();
         var longest = cards.First();
-        // The fifth character card sits under the relic group's desktop origin in the portrait shop.
+        bool portrait = SafeAreaCanvas.IsPortrait;
         Control fifth = inventory.GetNode<Control>("%SlotsContainer/CharacterCards").GetChild<Control>(4);
         var other = longest.Slot == fifth ? cards.First(offer => offer.Title != longest.Title) : cards.First(offer => offer.Slot == fifth);
         int wallet = Convert.ToInt32(Prop(player, "Gold"));
@@ -221,34 +326,62 @@ internal static partial class PortraitProof
             Rect2 bounds = detail == null ? default : CanvasRectOf(detail);
             Rect2 safe = DisplayServer.GetDisplaySafeArea();
             bool inside = bounds.HasArea() && safe.Grow(1f).Encloses(tree.Root.GetFinalTransform() * bounds);
-            Rect2 picked = CanvasRectOf(offer.Slot.GetNodeOrNull<Control>("%Hitbox") ?? offer.Slot);
-            if (offer.Slot.GetNodeOrNull<Control>("%CostLabel") is { } costLabel && costLabel.IsVisibleInTree()) picked = picked.Merge(CanvasRectOf(costLabel));
-            bool clear = buy != null && !bounds.Intersects(CanvasRectOf(buy)) && !bounds.Intersects(picked) &&
-                !CanvasRectOf(buy).Intersects(picked) && !bounds.Intersects(CanvasRectOf(inventory.GetNode<Control>("%BackButton")));
-            float points = rules == null ? 0f : rules.GetThemeFontSize("normal_font_size") * rules.GetGlobalTransformWithCanvas().Y.Length() * 375f / 1080f;
+            Rect2 buyRect = buy == null ? default : CanvasRectOf(buy);
+            Rect2[] tips = await DrawnTipsFor(tree, offer.Slot);
+            Control? keywords = detail?.FindChild("ShopTips", true, false) as Control;
+            bool tipsCopied = true;
+            if (Descendants(tree.Root).OfType<Control>().FirstOrDefault(c =>
+                c.GetType().Name == "NHoverTipSet" && Equals(Field(c, "_owner"), offer.Slot)) is { } original)
+            {
+                static string[] Descriptions(Node node) => Descendants(node).OfType<RichTextLabel>()
+                    .Where(label => label.Name == "Description").Select(label => label.GetParsedText()).ToArray();
+                string[] expected = Descriptions(original);
+                tipsCopied = expected.Length == 0 || (keywords != null && keywords.IsVisibleInTree() &&
+                    expected.SequenceEqual(Descriptions(keywords)));
+            }
+            Rect2[] stock = slots.Select(ShopStockRect).ToArray();
+            bool clear = StockClearOfHud(tree, slots) && buyRect.HasArea() && ScreenBounds(tree).Grow(1f).Encloses(buyRect) &&
+                buyRect.Size.Y * ProofPointsPerUnit(tree.Root) >= 43.9f && !bounds.Intersects(buyRect) &&
+                !bounds.Intersects(CanvasRectOf(inventory.GetNode<Control>("%BackButton"))) &&
+                stock.All(r => !bounds.Intersects(r) && !buyRect.Intersects(r) && tips.All(t => !t.Intersects(r)));
+            float points = rules == null ? 0f : rules.GetThemeFontSize("normal_font_size") * rules.GetGlobalTransformWithCanvas().Y.Length() * ProofPointsPerUnit(tree.Root);
             string rendered = rules?.GetParsedText() ?? "";
             bool textMatches = title?.Text == offer.Title && rendered == offer.Rules && localized(rendered);
             bool tagsShown = rendered.Contains("[/", StringComparison.Ordinal);
             bool readable = title?.IsVisibleInTree() == true && rules?.IsVisibleInTree() == true && textMatches &&
-                !tagsShown && points >= 11f && rules.GetContentHeight() <= rules.Size.Y + 1 && scroll?.ScrollVertical == 0;
+                !tagsShown && points >= 11f && rules.GetContentHeight() <= rules.Size.Y + 1 && scroll?.ScrollVertical == 0 &&
+                RulesVisible(rules, scroll);
             string price = offer.Slot.GetNode<Label>("%CostLabel").Text;
+            float pricePoints = cards.Select(c => c.Slot.GetNode<Label>("%CostLabel")).Where(l => l.IsVisibleInTree())
+                .Select(l => l.GetThemeFontSize("font_size") * l.GetGlobalTransformWithCanvas().Y.Length() * ProofPointsPerUnit(tree.Root))
+                .DefaultIfEmpty().Min();
             await check(step, StillBrowsing() && PhoneChoiceConfirm.SelectedSlot() == offer.Slot && readable && inside && clear &&
+                tipsCopied && pricePoints >= 11f &&
                 buy != null && buy.Text.Contains(price, StringComparison.Ordinal),
                 $"card={offer.Title} rules={rendered} textMatches={textMatches} tagsShown={tagsShown} " +
                 $"points={points:F1} height={rules?.GetContentHeight()}/{rules?.Size.Y:F0} scroll={scroll?.ScrollVertical} " +
-                $"safe={inside} stockClear={clear} bounds={bounds} price={price}");
+                $"safe={inside} stockClear={clear} tipsCopied={tipsCopied} bounds={bounds} price={price} minPricePt={pricePoints:F1}");
             if (scroll != null && scroll.GetVScrollBar() is { } bar && bar.MaxValue - bar.Page > 1)
             {
                 Rect2 view = CanvasRectOf(scroll);
                 Vector2 distance = new(0f, view.Size.Y * 0.33f);
                 await DragAsync(tree, view.GetCenter() + distance, view.GetCenter() - distance, 10);
                 await WaitFramesAsync(tree, 30);
-                await check(step + "-scroll", GodotObject.IsInstanceValid(scroll) && scroll.ScrollVertical > 0 &&
+                // Leaving the card lets it shrink, which can expand the viewport enough to fit every line.
+                await check(step + "-scroll", GodotObject.IsInstanceValid(scroll) &&
+                    (scroll.ScrollVertical > 0 || bar.MaxValue - bar.Page <= 1) &&
+                    (keywords == null || (GodotObject.IsInstanceValid(keywords) && CanvasRectOf(keywords).Intersects(CanvasRectOf(scroll)))) &&
                     PhoneChoiceConfirm.SelectedSlot() == offer.Slot && StillBrowsing(), $"card={offer.Title} gold={Prop(player, "Gold")}");
             }
         }
 
         await ReadCard("shop-card-first", other);
+        if (portrait || LandscapeSafeArea.Measure(tree.Root).IsDesktopSized)
+        {
+            int index = 0;
+            foreach (var offer in cards.Where(c => c.Slot.GetParent().Name == "ColorlessCards" && c.Slot != other.Slot && c.Slot != longest.Slot))
+                await ReadCard($"shop-card-colorless-{++index}", offer);
+        }
         await ReadCard("shop-card-longest", longest);
         await tap(relic);
         await check("shop-card-to-relic", StillBrowsing() && PhoneChoiceConfirm.SelectedSlot() == relic &&

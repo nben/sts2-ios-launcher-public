@@ -84,11 +84,11 @@ public sealed class ModPackageImportTests : IDisposable
         var asked = ModPackageImport.Install(package, Inputs, replaceConfirmed: false, codeConfirmed: false);
         Assert.Equal(ModImportStatus.NeedsCodeConfirmation, asked.Status);
         Assert.Equal("Lib and Plain contain code. A code mod runs inside the app with the same access the app has, "
-            + "as code mods do on a desktop. Lib's code uses the network. The app turns away a mod's connections to sites other than Steam and Mega Crit, "
-            + "but it cannot stop code written to get around that. Playing with code mods needs your Steam sign-in behind Face ID or the passcode, "
-            + "and the app asks for it only when you press Play with Steam multiplayer on. Any Face ID or passcode prompt after the game has started can only come "
-            + "from a mod: cancel it. A code mod that has run can change the app's copy of the game, so it can keep running after you turn it off "
-            + "or delete it, also without code mods on: only deleting the app removes it for certain. Only add them if you trust where they came from.",
+            + "as code mods do on a desktop.\nLib's code uses the network.\n\nThe app turns away a mod's connections to sites other than Steam and Mega Crit, "
+            + "but it cannot stop code written to get around that.\n\nPlaying with code mods needs your Steam sign-in behind Face ID or the passcode. "
+            + "The app asks for it only when you press Play with Steam multiplayer on.\nCancel any Face ID or passcode prompt after the game starts. It can only come from a mod."
+            + "\n\nA code mod can change the app's copy of the game and keep running after you turn it off or delete it, even with code mods off. "
+            + "Only deleting the app removes it for certain.\nOnly add them if you trust where they came from.",
             asked.Message);
     }
 
@@ -656,7 +656,7 @@ public sealed class ModPackageImportTests : IDisposable
         var asked = ModPackageImport.Install(update, Inputs, replaceConfirmed: false, codeConfirmed: false);
 
         Assert.Equal(ModImportStatus.NeedsCodeConfirmation, asked.Status);
-        Assert.StartsWith("The update of Mod from the zip now uses the network and calls native code, which the copy on this iPhone did not. Mod contains code.",
+        Assert.StartsWith("The update of Mod from the zip now uses the network and calls native code, which the installed copy did not. Mod contains code.",
             asked.Message);
         var same = ModPackageImport.Install(Zip(("Mod.json", Manifest("Mod")), ("Mod.dll", ModCodeScanTests.Assembly([]))), Inputs, false, codeConfirmed: false);
         Assert.StartsWith("Mod contains code.", same.Message);
@@ -677,7 +677,7 @@ public sealed class ModPackageImportTests : IDisposable
         Assert.Equal(ModImportStatus.Installed, unchanged.Status);
         Assert.Equal(ModImportStatus.NeedsCodeConfirmation, gained.Status);
         Assert.Equal(["Art"], gained.Ids);
-        Assert.StartsWith("The update of Art from the Steam Workshop item \"Packs\" now holds scripts in its pack, which the copy on this iPhone did not.", gained.Message);
+        Assert.StartsWith("The update of Art from the Steam Workshop item \"Packs\" now holds scripts in its pack, which the installed copy did not.", gained.Message);
     }
 
     [Fact]

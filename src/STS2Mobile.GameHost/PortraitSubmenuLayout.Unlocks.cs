@@ -12,11 +12,11 @@ internal static partial class PortraitSubmenuLayout
     private const string UnlockRelicsTypeName = UnlockNs + "NUnlockRelicsScreen";
     private const string UnlockPotionsTypeName = UnlockNs + "NUnlockPotionsScreen";
     private const string UnlockMiscTypeName = UnlockNs + "NUnlockMiscScreen";
-    private const string UnlockCharacterTypeName = UnlockNs + "NUnlockCharacterScreen";
+    public const string UnlockCharacterTypeName = UnlockNs + "NUnlockCharacterScreen";
 
     /// <summary>
     /// The unlock screens at 720, drawn at 1.5 (unfitted they would be drawn at 1, laid out on the
-    /// 1080 canvas from the desktop's anchors), on a virtual canvas about 1445 tall on the 11 Pro. The explanation's 28 unit
+    /// 1080 canvas from the desktop's anchors), on a virtual canvas about 1445 tall on an iPhone 11 Pro (375 x 812 points). The explanation's 28 unit
     /// text reads at about 14.6 points and the misc screen's 32 unit text at about 16.7.
     /// </summary>
     private const float UnlockDesignWidth = 720f;
@@ -48,6 +48,8 @@ internal static partial class PortraitSubmenuLayout
     /// </summary>
     private static void LayoutTimeline(Control screen, float w, Action<Control> capture)
     {
+        if (screen.GetNodeOrNull<Control>("EpochInspectScreen") is { } detail && detail.IsVisibleInTree())
+            LayoutEpochDetail(detail, capture);
         if (screen.GetNodeOrNull<Control>("EpochReminderText") is not { } reminder ||
             reminder.GetNodeOrNull<Control>("ReminderLabel") is not { } label) return;
         Vector2 middle = reminder.Size / 2f;
@@ -55,6 +57,38 @@ internal static partial class PortraitSubmenuLayout
         // The label sizes its text when its box changes, so the limit goes up first.
         SetKept(label, "MaxFontSize", TimelineReminderFontSize);
         Place(label, middle.X - width / 2f, middle.Y - TimelineReminderHeight / 2f, width, TimelineReminderHeight, capture);
+    }
+
+    private static void LayoutEpochDetail(Control detail, Action<Control> capture)
+    {
+        if (detail.GetNodeOrNull<Control>("CloseButton") is not { } close ||
+            detail.GetNodeOrNull<Control>("StoryNav") is not { } nav ||
+            detail.GetNodeOrNull<RichTextLabel>("FancyText") is not { } story ||
+            detail.GetNodeOrNull<Control>("UnlockInfo") is not { } summary ||
+            summary.GetNodeOrNull<RichTextLabel>("Text") is not { } reward) return;
+        SetKept(nav, "offset_top", -455f);
+        SetKept(nav.GetNodeOrNull("Text"), "theme_override_constants/separation", -22);
+        SetKept(nav.GetNodeOrNull("Text/StoryLabel"), "theme_override_font_sizes/font_size", 32);
+
+        float width = detail.Size.X - 2f * UnlockSide;
+        float summaryTop = detail.Size.Y - 108f;
+        float buttonTop = summaryTop - 12f - PortraitBands.MinTarget;
+        float textTop = detail.Size.Y * 0.5f + 97f;
+        SetKept(story, "MaxFontSize", 32);
+        Place(story, UnlockSide, textTop, width, Math.Max(1f, buttonTop - textTop - 12f), capture);
+        Place(summary, UnlockSide, summaryTop, width, 108f, capture);
+        SetRichTextSize(reward, 32);
+        SetKept(reward, "autowrap_mode", (int)TextServer.AutowrapMode.WordSmart);
+        SetKept(reward, "size_flags_horizontal", (int)Control.SizeFlags.ExpandFill);
+        SetKept(reward, "horizontal_alignment", (int)HorizontalAlignment.Left);
+
+        // The game animates Close's scale. Only its position follows the space reserved for the summary.
+        float height = close.Size.Y;
+        float y = buttonTop + (PortraitBands.MinTarget - height) * 0.5f - detail.Size.Y;
+        SetKept(close, "offset_top", y);
+        SetKept(close, "offset_bottom", y + height);
+        SetKept(close.GetNodeOrNull("CloseLabel"), "theme_override_font_sizes/font_size", 32);
+        if (close.GetType().GetProperty("IsEnabled")?.GetValue(close) is true) GrowModeTarget(close);
     }
 
     private static bool IsUnlockScreen(string typeName) => typeName.StartsWith(UnlockNs, StringComparison.Ordinal) && DesignWidths.ContainsKey(typeName);

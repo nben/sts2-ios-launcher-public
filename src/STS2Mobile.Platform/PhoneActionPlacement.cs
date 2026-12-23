@@ -71,6 +71,39 @@ public static class PhoneActionPlacement
         return new PortraitShopDock(buy, detail);
     }
 
+    public static UiRect? FindCombatTipSpace(UiRect area, UiRect owner, IReadOnlyList<UiRect> avoid,
+        float width, float height, float minScale, float maxScale)
+    {
+        if (width < 1f || height < 1f) return null;
+        // A clear column can slide left and up until each edge meets the screen or a readout.
+        UiRect[] blocked = [owner, .. avoid];
+        float best = minScale;
+        UiRect? space = null;
+        for (int row = -1; row < blocked.Length; row++)
+        {
+            float y = row < 0 ? area.Y : blocked[row].Bottom + 1f;
+            if (y < area.Y || y + height * best > area.Bottom) continue;
+            for (int col = -1; col < blocked.Length; col++)
+            {
+                float x = col < 0 ? area.X : blocked[col].Right + 1f;
+                if (x < area.X || x + width * best > area.Right) continue;
+                float scale = Math.Min(maxScale, Math.Min((area.Right - x) / width, (area.Bottom - y) / height));
+                foreach (UiRect part in blocked)
+                {
+                    if (part.Right <= x || part.Bottom <= y) continue;
+                    float limit = Math.Max((part.X - x - 1f) / width, (part.Y - y - 1f) / height);
+                    scale = Math.Min(scale, limit);
+                    if (scale < best) break;
+                }
+                if (scale < best || (space != null && scale <= best + 0.005f)) continue;
+                best = scale;
+                space = new UiRect(x, y, width * best, height * best);
+                if (best >= maxScale) return space;
+            }
+        }
+        return space;
+    }
+
     /// <summary>
     /// Places a hover tip column inside <paramref name="safeArea"/> while avoiding <paramref name="owner"/>
     /// and every rectangle in <paramref name="avoidRects"/>. When <paramref name="preferredDocks"/> are supplied,
@@ -141,7 +174,7 @@ public static class PhoneActionPlacement
         float w = bw * fullScale;
         float h = bh * fullScale;
 
-        var candidates = new List<PlacedTip>(14);
+        var candidates = new List<PlacedTip>(17);
         void AddCandidate(float x, float y, float cw, float ch, float cs)
         {
             var rect = new UiRect(x, y, cw, ch).ClampInside(inner);
@@ -188,6 +221,8 @@ public static class PhoneActionPlacement
         AddCandidate(inner.CenterX - w * 0.5f, inner.Bottom - h, w, h, fullScale);
         AddCandidate(inner.X, inner.Bottom - h, w, h, fullScale);
         AddCandidate(inner.CenterX - w * 0.5f, inner.Y, w, h, fullScale);
+        AddCandidate(inner.X, inner.Y, w, h, fullScale);
+        AddCandidate(inner.Right - w, inner.Y, w, h, fullScale);
 
         PlacedTip best = candidates[0];
         float bestScore = float.PositiveInfinity;

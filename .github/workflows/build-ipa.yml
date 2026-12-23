@@ -47,14 +47,19 @@ jobs:
           bundle="$(printf '%s' "$BUNDLE_ID" | tr '[:upper:]' '[:lower:]')"
           printf '{\n  "bundle": "%s",\n  "team": ""\n}\n' "$bundle" > .local/signing.json
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "STS2_APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+            version="$(sed -n 's/^config\/version="\(.*\)"$/\1/p' src/STS2Mobile.FullGame/project.godot)"
+            if [[ "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+              echo "The tag $GITHUB_REF_NAME does not match config/version (\"$version\") in src/STS2Mobile.FullGame/project.godot."
+              exit 1
+            fi
+            echo "STS2_APP_VERSION=$version" >> "$GITHUB_ENV"
           fi
           cat .local/signing.json
 
       - name: Check Xcode
         run: ./setup.sh --check 2>&1 | tee .work/logs/ci-check.log
 
-      # A clean build peaks at about 15.5 GB in the checkout, and the docs give these runners 14 GB.
+      # A clean build peaks at about 15.5 GB in the checkout, and GitHub's runner documentation gives these runners 14 GB.
       # Only hosted runners: never delete a self-hosted machine's Xcode or Android SDK.
       - name: Free disk space
         if: runner.environment == 'github-hosted'

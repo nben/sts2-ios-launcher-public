@@ -20,6 +20,13 @@ internal static class LandscapeSafeArea
         Rect2 display = DisplayServer.GetDisplaySafeArea();
         Rect2 safe = canvas.Intersection(root.GetFinalTransform().AffineInverse() * display);
         if (!safe.HasArea()) safe = canvas;
+        float points = (float)SafeAreaCanvas.ShortEdgePoints();
+        // A narrow landscape window letterboxes above and below the game's 4:3 canvas.
+        if (root.Size.X > root.Size.Y && root.Size.Y > 0 && canvas.Size.X > canvas.Size.Y)
+        {
+            float drawnHeight = root.Size.X * canvas.Size.Y / canvas.Size.X;
+            if (drawnHeight < root.Size.Y - 1f) points *= drawnHeight / root.Size.Y;
+        }
         return LandscapeLayoutMath.ComputeSafeBounds(
             canvas.Size.X,
             canvas.Size.Y,
@@ -28,7 +35,8 @@ internal static class LandscapeSafeArea
             safe.End.X,
             safe.End.Y,
             SafeAreaCanvas.SideInset(),
-            SafeAreaCanvas.ScreenFit);
+            SafeAreaCanvas.ScreenFit,
+            points);
     }
 
     private readonly record struct PadSpec(
@@ -36,17 +44,25 @@ internal static class LandscapeSafeArea
         float CanvasHeight,
         bool ClampTopToZero,
         float TopLimit,
+        float BottomLimit,
         HashSet<ulong> Holders);
 
     private static readonly Dictionary<ulong, PadSpec> ActivePadSpecs = new();
     private static readonly HashSet<ulong> WiredTargets = new();
     private static readonly HashSet<(ulong TargetId, ulong AnchorId)> WiredAnchors = new();
 
+    public static void PadPopupButton(Control button, float minimum, HashSet<ulong> targets, HashSet<ulong> holders)
+    {
+        // A button grows on hover. Removing its pad during that animation would lose the release.
+        Vector2 size = button.Scale.Abs() * minimum;
+        EnsureHitPad(button, size.X, size.Y, targets, holders);
+    }
+
     /// <summary>
     /// Ensures <paramref name="target"/> has at least <paramref name="canvasWidth"/> x <paramref name="canvasHeight"/>
-    /// touchable area on the canvas without resizing its picture, handling Godot containers without injecting direct
-    /// layout-distorting children. With <paramref name="clampTopToZero"/> the area never reaches above canvas y =
-    /// <paramref name="topLimit"/> and grows downward instead.
+    /// touchable area on the canvas without resizing its picture. On a container the pad hangs from a descendant that
+    /// is not a container, so the container does not lay it out. With <paramref name="clampTopToZero"/> the area never
+    /// reaches above canvas y = <paramref name="topLimit"/> and grows downward instead.
     /// </summary>
     public static void EnsureHitPad(
         Control target,
@@ -55,11 +71,12 @@ internal static class LandscapeSafeArea
         HashSet<ulong> targets,
         HashSet<ulong> holders,
         bool clampTopToZero = false,
-        float topLimit = 0f)
+        float topLimit = 0f,
+        float bottomLimit = float.PositiveInfinity)
     {
         if (!target.IsInsideTree()) return;
         ulong targetId = target.GetInstanceId();
-        var spec = new PadSpec(canvasWidth, canvasHeight, clampTopToZero, topLimit, holders);
+        var spec = new PadSpec(canvasWidth, canvasHeight, clampTopToZero, topLimit, bottomLimit, holders);
         ActivePadSpecs[targetId] = spec;
         targets.Add(targetId);
         WireTargetSignals(target, targetId);
@@ -102,7 +119,8 @@ internal static class LandscapeSafeArea
             spec.CanvasHeight,
             canvasTopY,
             spec.ClampTopToZero,
-            spec.TopLimit);
+            spec.TopLimit,
+            spec.BottomLimit);
         if (growth.Left <= 0.25f && growth.Top <= 0.25f && growth.Right <= 0.25f && growth.Bottom <= 0.25f)
         {
             PhoneHitArea.Remove(target);
@@ -244,8 +262,8 @@ internal static class LandscapeSafeArea
     }
 
     /// <summary>The font size at which a label reads at 11 pt or more, at the scale it is drawn.</summary>
-    public static int ReadableFontSize(Control label) =>
-        (int)MathF.Ceiling(LandscapeLayoutMath.MinReadableFontUnits / Math.Max(0.01f, Math.Abs(label.GetGlobalTransformWithCanvas().Scale.Y)));
+    public static int ReadableFontSize(Control label, float targetUnits) =>
+        (int)MathF.Ceiling(targetUnits / Math.Max(0.01f, Math.Abs(label.GetGlobalTransformWithCanvas().Scale.Y)));
 
     /// <summary>
     /// Raises every label under <paramref name="root"/> that is drawn smaller than 11 pt to 11 pt. The game's labels that fit
@@ -255,11 +273,12 @@ internal static class LandscapeSafeArea
         Node root,
         Dictionary<ulong, (bool HadOverride, int Size)> labelSizes,
         Dictionary<ulong, (bool HadOverride, int Size)[]> richSizes,
-        Dictionary<ulong, (int Min, int Max)> fontLimits)
+        Dictionary<ulong, (int Min, int Max)> fontLimits,
+        float targetUnits)
     {
         foreach (Node node in root.FindChildren("*", "", recursive: true, owned: false))
             if (node is Label or RichTextLabel)
-                EnsureReadableLabel((Control)node, labelSizes, richSizes, fontLimits);
+                EnsureReadableLabel((Control)node, labelSizes, richSizes, fontLimits, targetUnits);
     }
 
     /// <summary>Raises one label (a <see cref="Label"/> or <see cref="RichTextLabel"/>) to 11 pt, as <see cref="EnsureReadableText"/> does.</summary>
@@ -267,9 +286,10 @@ internal static class LandscapeSafeArea
         Control label,
         Dictionary<ulong, (bool HadOverride, int Size)> labelSizes,
         Dictionary<ulong, (bool HadOverride, int Size)[]> richSizes,
-        Dictionary<ulong, (int Min, int Max)> fontLimits)
+        Dictionary<ulong, (int Min, int Max)> fontLimits,
+        float targetUnits)
     {
-        int readable = ReadableFontSize(label);
+        int readable = ReadableFontSize(label, targetUnits);
         string sizeName = label is Label ? "font_size" : "normal_font_size";
         if (label.GetThemeFontSize(sizeName) >= readable) return;
         if (label.Get("MinFontSize").VariantType == Variant.Type.Int && label.Get("MaxFontSize").VariantType == Variant.Type.Int)

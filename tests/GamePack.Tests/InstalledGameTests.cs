@@ -86,8 +86,8 @@ public sealed class ConvertedTextures : IDisposable
 }
 
 /// <summary>
-/// The app's pack on each tested version against what the Python tools make. Update a pin when a step changes on purpose, and only
-/// after a fight on the phone: nothing else tells whether the new pack plays.
+/// The app's pack on each tested version against what the Python tools make, pinned to a pack that was played on the phone:
+/// nothing else tells whether a changed pack plays.
 /// </summary>
 public sealed class InstalledGameTests(ConvertedTextures textures) : IDisposable, IClassFixture<ConvertedTextures>
 {

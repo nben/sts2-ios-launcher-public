@@ -8,12 +8,15 @@ public static class AboutScreen
 {
     public const string Heading = "About";
     public const string StoreLabel = "Slay the Spire 2 on the Steam Store";
+    public const string ReleasesLabel = "STS2 Mobile releases on GitHub";
     public const string NoticesHeading = "Third-party components";
     public const string NoticesFooter = "The notices, and where each license text comes from, are in THIRD_PARTY_NOTICES.md in the app's source repository.";
 
-    /// <param name="version">The version and build iOS has for the app, or null where it cannot say.</param>
+    /// <param name="version">The version and build iOS has for the app, or null where it cannot say. A local build has its version as its build number.</param>
     public static string Status((string Version, string Build)? version, string device = "iPhone") =>
-        (version is { } known ? $"STS2 Mobile {known.Version} (build {known.Build})" : "STS2 Mobile") + "\n"
+        (version is not { } known ? "STS2 Mobile"
+            : known.Build == known.Version ? $"STS2 Mobile {known.Version}"
+            : $"STS2 Mobile {known.Version} (build {known.Build})") + "\n"
         + "An unofficial fan project, not made or endorsed by Mega Crit. The app holds none of the game: it downloads Slay the Spire 2 from Steam after you sign in with an account that owns it.\n"
         + Privacy(device);
 

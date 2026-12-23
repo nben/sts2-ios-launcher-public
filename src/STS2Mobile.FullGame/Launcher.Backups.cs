@@ -63,9 +63,9 @@ public partial class Launcher
         {
             EnterSubScreen(SubScreen.Backups);
             _selectedBackup = null;
-            if (!preserveNotice) _view.SetNotice(null);
+            if (!preserveNotice) _view.SetNotice(Notice.Failure("Backups unavailable", "Sign in to Steam to see your save backups."));
             _backupsList = [];
-            _view.ShowBackups(_backupsList, ShareSheet.Available, FilesPicker.Available);
+            _view.ShowBackups(null, ShareSheet.Available, FilesPicker.Available);
             return;
         }
         IReadOnlyList<SaveBackupEntry> backups;
@@ -86,7 +86,7 @@ public partial class Launcher
         _backupsList = backups;
         if (failure != null) _view.SetNotice(failure);
         else if (!preserveNotice) _view.SetNotice(null);
-        _view.ShowBackups(_backupsList, ShareSheet.Available, FilesPicker.Available);
+        _view.ShowBackups(failure == null ? _backupsList : null, ShareSheet.Available, FilesPicker.Available);
     }
 
     private async Task CreateManualBackupAsync(CancellationToken attempt)
@@ -263,7 +263,7 @@ public partial class Launcher
         }
 
         string question = $"Restore \"{SaveBackupStore.DescribeKind(entry.Kind)}\" from {entry.CreatedUtc.ToLocalTime():yyyy-MM-dd HH:mm}?\n"
-            + "Your current saves are automatically backed up first so you can undo this at any time. Your device settings stay unchanged.";
+            + LauncherView.RestoreNote(entry);
         if (!await AskBackupConfirmAsync(question, "Restore backup", attempt))
         {
             _view.ShowBackupDetail(entry);

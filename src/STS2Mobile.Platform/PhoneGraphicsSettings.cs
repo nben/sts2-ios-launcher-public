@@ -17,18 +17,18 @@ public sealed record PhoneGraphicsSettings(
     bool MsaaCleared,
     bool PortraitMode = false,
     bool PortraitDefault = false,
-    ScreenFit ScreenFit = ScreenFit.SafeArea,
+    ScreenFit ScreenFit = ScreenFit.FullScreen,
     bool HapticsEnabled = true)
 {
     public const string FileName = "phone-graphics.json";
     private const int Format = 1;
 
     /// <summary>
-    /// A new install's choices, the Maximum preset in landscape with Safe Area screen fit: Low resolution, 30 fps when idle,
+    /// A new install's choices, the Maximum preset in landscape with Full Screen screen fit: Low resolution, 30 fps when idle,
     /// cooling down when hot, Portrait Mode off, and in-game haptics on. The first launch still draws at full resolution, since the
     /// file is written once the game has started and the native code reads it before the next launch's engine starts.
     /// </summary>
-    public static readonly PhoneGraphicsSettings Default = new(RenderResolution.Low, true, true, false, false, false, ScreenFit.SafeArea, true);
+    public static readonly PhoneGraphicsSettings Default = new(RenderResolution.Low, true, true, false, false, false, ScreenFit.FullScreen, true);
 
     /// <summary>True only when Portrait Mode is on and the player chose to enter portrait at game launch.</summary>
     public bool StartInPortrait => PortraitMode && PortraitDefault;
@@ -117,7 +117,7 @@ public sealed record PhoneGraphicsSettings(
             bool portraitMode = Flag(root, "portraitMode");
             ScreenFit screenFit = Enum.TryParse(Text(root, "screenFit"), ignoreCase: true, out ScreenFit parsedFit) && Enum.IsDefined(parsedFit)
                 ? parsedFit
-                : ScreenFit.SafeArea;
+                : Default.ScreenFit;
             return new PhoneGraphicsSettings(
                 Enum.TryParse(Text(root, "resolution"), ignoreCase: true, out RenderResolution resolution) && Enum.IsDefined(resolution) ? resolution : RenderResolution.Full,
                 Flag(root, "lowerIdleFrameRate"),

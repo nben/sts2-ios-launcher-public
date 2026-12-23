@@ -1,5 +1,7 @@
+import plistlib
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,6 +12,17 @@ sys.path.insert(0, str(ROOT / "tools/mono"))
 import simulator_app  # noqa: E402
 
 TEXT_OFFSET = 4096
+
+
+class SimulatorSDK(unittest.TestCase):
+    def test_retags_for_the_same_sdk_as_the_device_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            info = app / "Info.plist"
+            for version in ("27.0", "27.2"):
+                info.write_bytes(plistlib.dumps({"DTSDKName": f"iphoneos{version}"}))
+                self.assertEqual(simulator_app.edit_info(app), version)
+                self.assertEqual(plistlib.loads(info.read_bytes())["DTSDKName"], f"iphonesimulator{version}")
 
 
 def section(name: bytes, flags: int, offset: int) -> bytes:

@@ -328,7 +328,8 @@ def voice_audio(facts: Facts) -> list[str]:
 
 WATCH_FUNCTIONS = (
     "sts2_gpu_errors", "sts2_gpu_picture_stopped", "sts2_gestures_state", "sts2_overlay_shown",
-    "sts2_orientation_set", "sts2_defer_edges_set", "sts2_screen_side_inset", "sts2_screen_top_inset",
+    "sts2_orientation_set", "sts2_screen_fit_set", "sts2_defer_edges_set",
+    "sts2_screen_side_inset", "sts2_screen_top_inset", "sts2_screen_short_edge_points",
     "sts2_safe_area_state",
     "sts2_haptic_impact", "sts2_haptic_notify",
     "sts2_appearance_system_is_dark", "sts2_appearance_set_override", "sts2_appearance_override",

@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 
-// Shows the exact address and opens it in the system browser only on Open. Each caller builds its own Steam address, so nothing that can
+// Shows the exact address and opens it in the system browser only on Open. Each caller builds its own address, so nothing that can
 // reach these functions can open any other page.
 static int present_open_prompt(NSString *title, NSString *address) {
 	if (!NSThread.isMainThread) {
@@ -35,4 +35,9 @@ extern "C" __attribute__((used, visibility("default"))) int sts2_request_steam_p
 // The game's page on the Steam Store, from the launcher's About screen.
 extern "C" __attribute__((used, visibility("default"))) int sts2_request_store_page(void) {
 	return present_open_prompt(@"Open the Steam Store?", @"https://store.steampowered.com/app/2868840/");
+}
+
+// The app's releases on GitHub, from the launcher's About screen.
+extern "C" __attribute__((used, visibility("default"))) int sts2_request_releases_page(void) {
+	return present_open_prompt(@"Open GitHub?", @"https://github.com/MikeMikerson/sts2-ios-launcher-public/releases");
 }

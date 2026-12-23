@@ -62,6 +62,12 @@ internal static partial class PortraitProof
     private static string EventEntry(object model) =>
         (string)Prop(Prop(model, "Id")!, "Entry")!;
 
+    private static bool AncientTextFits(Control option)
+    {
+        if (option.GetNodeOrNull<RichTextLabel>("%Text") is not { } text || text.GetParsedText().Length == 0) return false;
+        return text.GetContentHeight() <= text.Size.Y + 1f && CanvasRectOf(option).Grow(1f).Encloses(CanvasRectOf(text));
+    }
+
     /// <summary>
     /// Waits for the event's option rows to settle, then reports where the lowest one ends against the safe bottom. An
     /// event that shows no option rows (a custom screen such as the Crystal Sphere, or a fight) passes as custom.
@@ -117,7 +123,8 @@ internal static partial class PortraitProof
             }
         }
         bool clearOfRelics = float.IsNaN(textTop) || textTop >= LandscapeLayoutMath.RelicBandBottom - 2f;
-        return $"pass={inside && clearOfRelics && readable && scrollWorks} layout={layout.GetType().Name} options={options.Count} " +
+        bool labelsFit = !ancient || options.All(AncientTextFits);
+        return $"pass={inside && labelsFit && clearOfRelics && readable && scrollWorks} layout={layout.GetType().Name} options={options.Count} labelsFit={labelsFit} " +
                $"lowest={lowest:F0} safeBottom={safe.Bottom:F0} textTop={textTop:F0}{description} settled={still >= 20}";
     }
 }

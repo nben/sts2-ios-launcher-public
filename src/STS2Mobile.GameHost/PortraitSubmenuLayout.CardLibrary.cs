@@ -13,8 +13,7 @@ internal static partial class PortraitSubmenuLayout
     // The desktop sidebar is 288 units wide: its widest parts (the four pool filters a row, 64 each, and the five cost
     // boxes) fill the 256 between its 16 unit margins, so it is drawn larger as a whole rather than spread wider.
     private const float CardLibrarySidebarWidth = 288f;
-    // 1.5 makes the rarity rows 57 units (20 points), the sort buttons 60 (21), the bottom tickboxes 63 (22) and their 22
-    // unit text 11.5 points. The sidebar is then 432 units wide and the grid 648.
+    // At 1.5 the sidebar uses 432 units, leaving 648 for two cards.
     private const float CardLibrarySidebarScale = 1.5f;
     // The grid's scroll area (desktop: 50 in from the left, 150 from the right, with the scrollbar 100 to 50 from the right)
     // is 582 wide here: two 240 unit cards with 40 between need 520 and three need 800, so it stays two to a row, 31 units
@@ -45,9 +44,14 @@ internal static partial class PortraitSubmenuLayout
             if (sidebar.Scale != scale) sidebar.Scale = scale;
             if (sidebar.GetNodeOrNull<Control>("MarginContainer") is { } margins)
             {
-                // The back button stands 354 to 244 units above the screen's lower edge, over the sidebar's lower part.
-                SetConstant(margins, "margin_bottom", (int)MathF.Ceiling((CornerButtonsTop + Gap) / k));
-                SetConstant(margins.GetNodeOrNull<Control>("TopVBox"), "separation", CardLibraryModuleGap);
+                float bottom = BackButtonTop(screen, h - CornerButtonsTop) - Gap;
+                SetConstant(margins, "margin_bottom", (int)MathF.Ceiling((h - bottom) / k));
+                if (margins.GetNodeOrNull<Control>("TopVBox") is { } top)
+                {
+                    SetConstant(top, "separation", CardLibraryModuleGap);
+                    float toggles = margins.GetNodeOrNull<Control>("BottomVBox")?.GetCombinedMinimumSize().Y ?? 0f;
+                    LayoutFilterColumn(top, bottom / k - margins.GetThemeConstant("margin_top") - toggles, capture);
+                }
             }
         }
 
@@ -98,6 +102,58 @@ internal static partial class PortraitSubmenuLayout
             if (control.HasThemeConstantOverride(name) && control.GetThemeConstant(name) == value) return;
             capture(control);
             control.AddThemeConstantOverride(name, value);
+        }
+    }
+
+    private static void LayoutFilterColumn(Control top, float room, Action<Control> capture)
+    {
+        if (top.GetNodeOrNull<Control>("SearchBar") is not { } search || !top.IsNodeReady()) return;
+        var scroll = top.GetNodeOrNull<ScrollContainer>("FilterScroll");
+        if (scroll == null)
+        {
+            scroll = new ScrollContainer
+            {
+                Name = "FilterScroll", Visible = false, FollowFocus = true, ScrollDeadzone = 20,
+                HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+            };
+            var filters = new VBoxContainer { Name = "Filters", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            filters.AddThemeConstantOverride("separation", CardLibraryModuleGap);
+            scroll.AddChild(filters);
+            top.AddChild(scroll);
+        }
+        if (!scroll.Visible)
+        {
+            var column = scroll.GetNode<Control>("Filters");
+            foreach (Node child in top.GetChildren())
+                if (child != search && child != scroll) MoveKept(child, column);
+            foreach (Node child in column.FindChildren("*", "", recursive: true, owned: false))
+            {
+                if (child is not Control { MouseFilter: Control.MouseFilterEnum.Stop } button) continue;
+                SetKept(button, "mouse_filter", (int)Control.MouseFilterEnum.Pass);
+                if (button.Get("_ignoreDragThreshold").VariantType == Variant.Type.Float)
+                    SetKept(button, "_ignoreDragThreshold", 20f);
+            }
+            SetKept(scroll, "visible", true);
+            scroll.ScrollVertical = 0;
+            SpaceRarityRows(column, MathF.Ceiling(PortraitBands.MinTarget / CardLibrarySidebarScale), capture);
+        }
+        float height = Math.Max(1f, room - search.GetCombinedMinimumSize().Y - 2f * CardLibraryModuleGap);
+        if (MathF.Abs(scroll.CustomMinimumSize.Y - height) > 0.5f) scroll.CustomMinimumSize = new Vector2(0f, height);
+    }
+
+    internal static void SpaceRarityRows(Control filters, float height, Action<Control> capture)
+    {
+        if (filters.GetNodeOrNull<Control>("RarityModule/RarityToggler") is { } rows)
+            SpaceTickboxes(rows, height, capture);
+    }
+
+    internal static void SpaceTickboxes(Control rows, float height, Action<Control> capture)
+    {
+        foreach (Node child in rows.GetChildren())
+        {
+            if (child is not Control row || row.CustomMinimumSize.Y == height) continue;
+            capture(row);
+            row.CustomMinimumSize = new Vector2(row.CustomMinimumSize.X, height);
         }
     }
 }

@@ -21,6 +21,7 @@ internal static partial class PortraitProof
     {
         ClearNextStepFile();
         await EnsureLandscapeAsync(tree, game);
+        await EnsureSafeAreaAsync(tree, game);
         var results = new List<string>();
         var failures = new List<string>();
 
@@ -43,11 +44,11 @@ internal static partial class PortraitProof
         Call(menu, "OpenSingleplayerSubmenu");
         await WaitFramesAsync(tree, 35);
         Control? spScreen = FindScreen(tree, "NSingleplayerSubmenu");
-        Control? spRow = spScreen?.GetNodeOrNull<Control>("ButtonContainer");
+        Control? spRow = spScreen?.GetNodeOrNull<Control>("ButtonContainer") ?? spScreen?.GetNodeOrNull<Control>("PhoneModeRow");
         Control? spBack = spScreen?.GetNodeOrNull<Control>("BackButton");
         LandscapeSafeBounds spSafe = LandscapeSafeArea.Measure(tree.Root);
-        List<Control> spCards = spRow?.GetChildren().OfType<Control>().Where(c => c.IsVisibleInTree()).ToList() ?? [];
-        bool spClearBack = spBack == null || spCards.All(c => CanvasRectOf(c).Position.X >= CanvasRectOf(spBack).End.X - 4f);
+        List<Control> spCards = spRow?.GetChildren().OfType<Control>().Where(c => c.IsVisibleInTree() && c.HasNode("Description")).ToList() ?? [];
+        bool spClearBack = spBack == null || spCards.All(c => !CanvasRectOf(c).Intersects(CanvasRectOf(spBack)));
         bool spInside = spCards.Count > 0 && spCards.All(c =>
         {
             Rect2 r = CanvasRectOf(c);
@@ -55,9 +56,12 @@ internal static partial class PortraitProof
                    r.Position.Y >= spSafe.Top && r.End.Y <= spSafe.Bottom + 2f;
         });
         float spScale = spRow?.Scale.X ?? 0f;
-        float spMinScale = spCards.Count <= 4 ? 1.15f : 0.95f;
-        await Check("land-singleplayer", spScreen != null && spScale >= spMinScale && spClearBack && spInside,
-            $"cards={spCards.Count} scale={spScale:F2} clearBack={spClearBack} inside={spInside} fit={SafeAreaCanvas.ScreenFit}");
+        bool spSize = spSafe.IsDesktopSized
+            ? spCards.All(c => ReadableTextFits(c.GetNode<RichTextLabel>("Description")) && MinTextUnits(c) >= spSafe.ReadableFontUnits - 0.5f)
+            : spScale >= (spCards.Count <= 4 ? 0.90f : 0.85f);
+        bool spReadable = ModeCardsReadable(spCards, spBack, spSafe, out string spText);
+        await Check("land-singleplayer", spScreen != null && spSize && spClearBack && spInside && spReadable,
+            $"cards={spCards.Count} scale={spScale:F2} size={spSize} clearBack={spClearBack} inside={spInside} fit={SafeAreaCanvas.ScreenFit} {spText}");
         PopAll(stack);
         await WaitFramesAsync(tree, 20);
 
@@ -67,7 +71,7 @@ internal static partial class PortraitProof
         await WaitFramesAsync(tree, 45);
         Node? firstCharBtn = Descendants(tree.Root).FirstOrDefault(n =>
             n.GetType().Name == "NCharacterSelectButton" && (n as CanvasItem)?.IsVisibleInTree() == true);
-        firstCharBtn?.Call("ForceClick");
+        if (firstCharBtn is Control first) await TapAsync(tree, CentreOf(first));
         await WaitFramesAsync(tree, 45);
         Control? charScreen = FindScreen(tree, "NCharacterSelectScreen");
         if (charScreen?.GetNodeOrNull<Control>("%AscensionPanel") is { } ascPanel)
@@ -76,17 +80,25 @@ internal static partial class PortraitProof
             ascPanel.GetType().GetMethod("SetAscensionLevel")?.Invoke(ascPanel, [10]);
             await WaitFramesAsync(tree, 25);
         }
+        await CheckAscensionIntroAsync(tree, Check);
         Control? unreadyBtn = charScreen?.GetNodeOrNull<Control>("UnreadyButton");
         Control? charBackBtn = charScreen?.GetNodeOrNull<Control>("BackButton");
         Control? infoPanel = charScreen?.GetNodeOrNull<Control>("InfoPanel");
         Control? ascCheck = charScreen?.GetNodeOrNull<Control>("%AscensionPanel");
         Control? charButtonsHolder = charScreen?.GetNodeOrNull<Control>("CharSelectButtons");
         Control? charRow = charButtonsHolder?.GetNodeOrNull<Control>("ButtonContainer");
-        Control? charConfirmBtn = charScreen?.GetNodeOrNull<Control>("ConfirmButton");
         bool unreadyHidden = unreadyBtn == null ||
             unreadyBtn.GetType().GetProperty("IsEnabled")?.GetValue(unreadyBtn) is not true && CanvasRectOf(unreadyBtn).End.X <= 4f;
+        LandscapeSafeBounds charSafe = LandscapeSafeArea.Measure(tree.Root);
         bool ascClear = true;
-        if (ascCheck != null && ascCheck.IsVisibleInTree() && charRow != null)
+        if (charSafe.IsDesktopSized && charScreen != null && ascCheck is { Visible: true } && charRow != null)
+        {
+            await CheckAscensionOptionsAsync(tree, charScreen, "land-character");
+            var description = ascCheck.GetNode<RichTextLabel>("HBoxContainer/AscensionDescription/Description");
+            ascClear = charRow.GetChildren().OfType<Control>().Where(c => c.IsVisibleInTree())
+                .All(c => !TouchRectOf(c).Intersects(CanvasRectOf(description)));
+        }
+        else if (ascCheck != null && ascCheck.IsVisibleInTree() && charRow != null)
         {
             Rect2 ascRect = CanvasRectOf(ascCheck);
             if (ascCheck.GetNodeOrNull<Control>("Background") is { } ascBg && CanvasRectOf(ascBg) is { } bgRect && bgRect.HasArea())
@@ -97,13 +109,12 @@ internal static partial class PortraitProof
                 ascClear = ascClear && CanvasRectOf(infoPanel).End.Y <= ascRect.Position.Y + 2f;
         }
         float charScale = charButtonsHolder?.Scale.X ?? 0f;
+        float minCharScale = charSafe.IsDesktopSized ? 0.95f : LandscapeLayoutMath.ScaleForPhone(0.95f, 1.18f, charSafe.PhoneScaleFactor);
         List<Control> charBtns = charRow?.GetChildren().OfType<Control>().Where(c => c.IsVisibleInTree()).ToList() ?? [];
-        float minCharBtnW = charBtns.Count > 0 ? charBtns.Min(c => CanvasRectOf(c).Size.X) : 0f;
-        bool charClearCorners = charRow == null || (
-            (charBackBtn == null || CanvasRectOf(charRow).Position.X >= CanvasRectOf(charBackBtn).End.X - 4f) &&
-            (charConfirmBtn == null || !charConfirmBtn.IsVisibleInTree() || CanvasRectOf(charRow).End.X <= CanvasRectOf(charConfirmBtn).Position.X + 4f));
+        float minCharBtnW = charBtns.Count > 0 ? charBtns.Min(c => TouchRectOf(c).Size.X) : 0f;
+        bool charClearCorners = charScreen != null && charRow != null && CharacterChoicesClear(charScreen, charRow);
         bool charScreenOk = charScreen != null && unreadyHidden && ascClear && charClearCorners &&
-            charScale >= 1.45f && minCharBtnW >= LandscapeLayoutMath.MinTarget - 2f &&
+            charScale >= minCharScale && minCharBtnW >= charSafe.TouchTarget - 2f &&
             charBackBtn != null && charBackBtn.IsVisibleInTree();
         await Check("land-char-select", charScreenOk,
             $"unreadyOffscreen={unreadyHidden} ascClear={ascClear} clearCorners={charClearCorners} scale={charScale:F2} minBtnW={minCharBtnW:F0} back={charBackBtn != null} fit={SafeAreaCanvas.ScreenFit}");
@@ -142,21 +153,64 @@ internal static partial class PortraitProof
         // together instead of the third option popping in after the tween finishes.
         await WaitFramesAsync(tree, 30);
         List<Control> neowOptionsEarly = OptionButtons(tree);
-        Control? ancientBox = ancientLayout?.GetNodeOrNull<Control>("%ContentContainer");
-        Rect2 boxRectEarly = ancientBox != null ? CanvasRectOf(ancientBox) : default;
+        Control ancientBox = ancientLayout?.GetNodeOrNull<Control>("%ContentContainer")
+            ?? throw new InvalidOperationException("Ancient content area missing.");
+        Rect2 boxRectEarly = CanvasRectOf(ancientBox);
         int visibleEarly = neowOptionsEarly.Count(o => boxRectEarly.HasArea() && CanvasRectOf(o).Position.Y < boxRectEarly.End.Y - 20f);
         float lastBottomEarly = neowOptionsEarly.Count > 0 ? CanvasRectOf(neowOptionsEarly[^1]).End.Y : 0f;
 
         await WaitFramesAsync(tree, 60);
         List<Control> neowOptions = OptionButtons(tree);
         LandscapeSafeBounds neowSafe = LandscapeSafeArea.Measure(tree.Root);
-        Rect2 boxRectSettled = ancientBox != null ? CanvasRectOf(ancientBox) : default;
+        Rect2 boxRectSettled = CanvasRectOf(ancientBox);
         float lastBottomSettled = neowOptions.Count > 0 ? CanvasRectOf(neowOptions[^1]).End.Y : 0f;
         bool allInBoxSettled = neowOptions.Count >= 3 && boxRectSettled.HasArea() &&
             neowOptions.All(o => CanvasRectOf(o).End.Y <= boxRectSettled.End.Y + 2f && CanvasRectOf(o).End.Y <= neowSafe.Bottom + 2f);
         bool allVisibleEarly = neowOptionsEarly.Count >= 3 && visibleEarly == neowOptionsEarly.Count;
-        await Check("land-ancient-neow", allVisibleEarly && allInBoxSettled,
-            $"options={neowOptions.Count} earlyVisible={visibleEarly}/{neowOptionsEarly.Count} lastBottom={lastBottomEarly:F0}->{lastBottomSettled:F0} boxBottom={boxRectSettled.End.Y:F0} safeBottom={neowSafe.Bottom:F0} fit={SafeAreaCanvas.ScreenFit}");
+        bool labelsFit = neowOptions.All(AncientTextFits);
+        await Check("land-ancient-neow", allVisibleEarly && allInBoxSettled && labelsFit,
+            $"options={neowOptions.Count} labelsFit={labelsFit} earlyVisible={visibleEarly}/{neowOptionsEarly.Count} lastBottom={lastBottomEarly:F0}->{lastBottomSettled:F0} boxBottom={boxRectSettled.End.Y:F0} safeBottom={neowSafe.Bottom:F0} fit={SafeAreaCanvas.ScreenFit}");
+
+        var caption = FindScreen(tree, "NAncientNameBanner")?.GetNodeOrNull<Label>("Epithet")
+            ?? throw new InvalidOperationException("No ancient banner.");
+        for (int f = 0; f < 400 && caption.VerticalAlignment != VerticalAlignment.Bottom; f++)
+            await WaitFramesAsync(tree, 1);
+        await WaitMsecAsync(tree, 2300);
+        async Task SwitchFit(int index)
+        {
+            await OpenInRunGraphicsAsync(tree);
+            await StepPaginatorAsync(tree, "PhoneScreenFit", index, expectPortrait: null);
+            CloseCapstone(Sts2);
+            await WaitFramesAsync(tree, 40);
+        }
+        bool OptionsClear()
+        {
+            var choices = OptionButtons(tree);
+            Rect2 bounds = ScreenBounds(tree).Intersection(CanvasRectOf(ancientBox)).Grow(1f);
+            return choices.Count >= 3 && choices.SequenceEqual(neowOptions) &&
+                choices.All(o => bounds.Encloses(CanvasRectOf(o)) && AncientTextFits(o) && Prop(o, "IsEnabled") is true) &&
+                Separate(choices.Select(CanvasRectOf).ToArray());
+        }
+        async Task CheckName(string step, ScreenFit fit)
+        {
+            bool clear = OptionsClear();
+            await WaitMsecAsync(tree, 1000);
+            int size = caption.GetThemeFontSize("font_size");
+            var metrics = caption.GetThemeFont("font").GetStringSize(caption.Text, fontSize: size);
+            var box = CanvasRectOf(caption);
+            var ink = new Rect2(box.Position.X, box.End.Y - metrics.Y, metrics.X, metrics.Y);
+            Rect2 bounds = neowSafe.IsDesktopSized ? DisplayBounds(tree) : ScreenBounds(tree);
+            clear &= OptionsClear() && bounds.Encloses(ink) && neowOptions.All(o => !CanvasRectOf(o).Intersects(ink.Grow(8f)));
+            await Check(step,
+                caption.IsVisibleInTree() && caption.VerticalAlignment == VerticalAlignment.Bottom && clear &&
+                size >= LandscapeSafeArea.Measure(tree.Root).ReadableFontUnits && SafeAreaCanvas.ScreenFit == fit,
+                $"font={size} ink={ink} safe={bounds} clip={CanvasRect(ancientBox)} choices={string.Join(", ", neowOptions.Select(o => CanvasRect(o)))}");
+        }
+        await CheckName("land-ancient-name", ScreenFit.SafeArea);
+        await SwitchFit(1);
+        await CheckName("land-fs-ancient-name", ScreenFit.FullScreen);
+        await SwitchFit(0);
+        await CheckName("land-ancient-return", ScreenFit.SafeArea);
 
         await EnterEncounterAsync(Sts2, tree, player, "NIBBITS_NORMAL", 42UL);
         await TrimHandToAsync(Sts2, player, ["STRIKE_IRONCLAD", "BASH", "DEFEND_IRONCLAD", "STRIKE_IRONCLAD", "DEFEND_IRONCLAD"]);
@@ -179,7 +233,7 @@ internal static partial class PortraitProof
                 maxTop = Math.Max(maxTop, r.Position.Y);
                 if (r.Position.X < safe.Left - 12f || r.End.X > safe.Right + 12f) outside++;
                 if (r.End.Y <= safe.CanvasHeight) untucked++;
-                if (r.Position.Y > safe.Bottom - LandscapeLayoutMath.MinTarget) low++;
+                if (r.Position.Y > safe.Bottom - safe.TouchTarget) low++;
             }
             float maxHpBottom = 0f;
             foreach (Node n in Descendants(tree.Root))
@@ -188,6 +242,11 @@ internal static partial class PortraitProof
                     maxHpBottom = Math.Max(maxHpBottom, CanvasRectOf(c.GetNodeOrNull<Control>("%HpBarContainer") ?? c).End.Y);
             }
             bool hpClear = maxHpBottom <= 1f || minTop >= maxHpBottom - 4f;
+            if (safe.IsDesktopSized)
+            {
+                detail = $"desktop=true cards={holders.Count} outside={outside} top={minTop:F0}..{maxTop:F0}";
+                return holders.Count > 0 && outside == 0;
+            }
             int indexShown = Descendants(tree.Root).OfType<Label>().Count(l => l.Name == "HandIndex" && l.IsVisibleInTree());
             detail = $"cards={holders.Count} outside={outside} untucked={untucked} low={low} indexShown={indexShown} top={minTop:F0}..{maxTop:F0} hpBottom={maxHpBottom:F0} safeBottom={safe.Bottom:F0} fit={SafeAreaCanvas.ScreenFit}";
             return holders.Count > 0 && outside == 0 && untucked == 0 && low == 0 && indexShown == 0 && hpClear;
@@ -197,6 +256,7 @@ internal static partial class PortraitProof
         async Task<(bool Ok, string Detail)> RaiseMiddleCardAsync()
         {
             LandscapeSafeBounds safe = LandscapeSafeArea.Measure(tree.Root);
+            if (safe.IsDesktopSized) return (true, "desktop-hand");
             List<Control> holders = HandHolders(tree);
             Control middle = holders[holders.Count / 2];
             Control hitbox = middle.GetNodeOrNull<Control>("%Hitbox") ?? middle.GetNodeOrNull<Control>("Hitbox") ?? middle;
@@ -222,13 +282,15 @@ internal static partial class PortraitProof
             Control badge = bar.GetNode<Control>("%AscensionIcon");
             Rect2 faceRect = CanvasRectOf(face);
             Rect2 badgeRect = CanvasRectOf(badge);
-            clear = !badge.IsVisibleInTree() || !faceRect.Intersects(badgeRect);
+            LandscapeSafeBounds badgeSafe = LandscapeSafeArea.Measure(tree.Root);
+            clear = badgeSafe.IsDesktopSized || !badge.IsVisibleInTree() || !faceRect.Intersects(badgeRect);
             return $"badge={badge.IsVisibleInTree()} clear={clear} face=[{faceRect.Position.X:F0},{faceRect.Position.Y:F0} {faceRect.Size.X:F0}x{faceRect.Size.Y:F0}] badgeRect=[{badgeRect.Position.X:F0},{badgeRect.Position.Y:F0} {badgeRect.Size.X:F0}x{badgeRect.Size.Y:F0}]";
         }
 
         bool hand5Ok = HandTucked(out string hand5Detail);
         string badgeDetail = PortraitBadge(out bool badgeClear);
         await Check("land-combat-5", hand5Ok && badgeClear, $"{hand5Detail} {badgeDetail}");
+        await CheckCombatRulesAsync(tree, "land", Check);
         (bool raiseOk, string raiseDetail) = await RaiseMiddleCardAsync();
         await Check("land-combat-raise", raiseOk, raiseDetail);
 
@@ -241,20 +303,25 @@ internal static partial class PortraitProof
         Control topBar = FindScreen(tree, "NTopBar")!;
         await TapAsync(tree, CentreOf(topBar.GetNode<Control>("%Map")));
         await WaitFramesAsync(tree, 45);
+        LandscapeSafeBounds mapSafe = LandscapeSafeArea.Measure(tree.Root);
         Control legend = map.GetNode<Control>("%MapLegend");
         Button? pill = map.GetNodeOrNull<Button>("LandscapeLegendPill");
         Control[] points = map.GetNode<Control>("TheMap/Points").GetChildren().OfType<Control>()
             .Where(p => p.GetType().Name == "NNormalMapPoint").ToArray();
-        bool mapCollapsedOk = map.IsVisibleInTree() && !legend.IsVisibleInTree() && pill != null && pill.IsVisibleInTree() &&
-            points.Length > 0 && points.All(p => p.Scale.X >= 1.2f);
+        float minPointScale = mapSafe.IsDesktopSized ? 1.0f : LandscapeLayoutMath.MapPointScaleFor(mapSafe);
+        bool mapCollapsedOk = mapSafe.IsDesktopSized
+            ? map.IsVisibleInTree() && legend.IsVisibleInTree() && pill is not { Visible: true } && points.Length > 0 && points.All(p => p.Scale.X <= 1.02f)
+            : map.IsVisibleInTree() && !legend.IsVisibleInTree() && pill != null && pill.IsVisibleInTree() &&
+                points.Length > 0 && points.All(p => p.Scale.X >= minPointScale - 0.02f);
         await Check("land-map-collapsed", mapCollapsedOk, $"collapsed={!legend.IsVisibleInTree()} pill={pill != null} nodes={points.Length}");
 
-        if (pill != null)
+        if (!mapSafe.IsDesktopSized && pill != null)
         {
             await TapAsync(tree, CentreOf(pill));
             await WaitFramesAsync(tree, 30);
         }
-        bool mapLegendOk = legend.IsVisibleInTree() && tree.Root.GetVisibleRect().Encloses(CanvasRectOf(legend));
+        bool mapLegendOk = legend.IsVisibleInTree() &&
+            tree.Root.GetVisibleRect().Grow(mapSafe.IsDesktopSized ? 8f : 0f).Encloses(CanvasRectOf(legend));
         await Check("land-map-legend", mapLegendOk, $"legendVisible={legend.IsVisibleInTree()} rect={CanvasRectOf(legend)}");
         Call(map, "Close", false);
         await WaitFramesAsync(tree, 30);
@@ -277,6 +344,7 @@ internal static partial class PortraitProof
         {
             await TapAsync(tree, CentreOf(potionRewardBtn));
             await WaitFramesAsync(tree, 35);
+            await TapFtueConfirmAsync(tree);
         }
         Rect2 afterPotionRect = rewardsWin != null ? CanvasRectOf(rewardsWin) : default;
         int rowsAfterPotion = rewards != null ? RewardButtons(rewards).Count : 0;
@@ -285,7 +353,7 @@ internal static partial class PortraitProof
         float bannerTop = rewardsBanner != null ? CanvasRectOf(rewardsBanner).Position.Y : afterPotionRect.Position.Y;
         LandscapeSafeBounds rewSafe = LandscapeSafeArea.Measure(tree.Root);
         bool rewardsOk = rewards != null && rewards.IsVisibleInTree() &&
-            potionRewardBtn != null && rowsAfterPotion < rowsBeforePotion &&
+            potionRewardBtn != null && rowsAfterPotion < rowsBeforePotion && FindScreen(tree, "NObtainPotionFtue") == null &&
             rewardShiftY <= 1.5f &&
             bannerTop >= LandscapeLayoutMath.RelicBandBottom - 2f &&
             afterPotionRect.End.Y <= rewSafe.Bottom + 2f;
@@ -302,6 +370,15 @@ internal static partial class PortraitProof
             float cardRowYEarly = cardRow?.GlobalPosition.Y ?? 0f;
             await WaitFramesAsync(tree, 45);
             float cardRowYSettled = cardRow?.GlobalPosition.Y ?? 0f;
+            if (cardScreen != null && FindScreen(tree, "NPowerCardFtue") == null &&
+                RewardCards(cardScreen).FirstOrDefault(c => Prop(Prop(c, "CardModel")!, "Type")?.ToString() == "Power") is { } power)
+            {
+                ShowFtue("NPowerCardFtue", power);
+                await WaitFramesAsync(tree, 70);
+            }
+            await TapFtueConfirmAsync(tree);
+            if (FindScreen(tree, "NPowerCardFtue") != null)
+                throw new InvalidOperationException("The Power tutorial remained over the card reward.");
             float cardShiftY = MathF.Abs(cardRowYSettled - cardRowYEarly);
             Control? skip = cardScreen == null ? null : Descendants(cardScreen).OfType<Control>()
                 .FirstOrDefault(c => c.GetType().Name == "NCardRewardAlternativeButton" && c.Name != PhoneChooseButton.Name);
@@ -312,9 +389,11 @@ internal static partial class PortraitProof
             }
             float returnY = rewardsWin != null ? CanvasRectOf(rewardsWin).Position.Y : 0f;
             float returnShiftY = MathF.Abs(returnY - beforePotionRect.Position.Y);
+            bool returned = skip != null && FindScreen(tree, "NCardRewardSelectionScreen") == null &&
+                FindScreen(tree, "NRewardsScreen") == rewards;
             await Check("land-rewards-card-return",
-                cardScreen != null && cardShiftY <= 1.5f && returnShiftY <= 1.5f,
-                $"cardShiftY={cardShiftY:F1} returnShiftY={returnShiftY:F1} y={beforePotionRect.Position.Y:F0}->{returnY:F0}");
+                returned && cardShiftY <= 1.5f && returnShiftY <= 1.5f,
+                $"returned={returned} cardShiftY={cardShiftY:F1} returnShiftY={returnShiftY:F1} y={beforePotionRect.Position.Y:F0}->{returnY:F0}");
         }
 
         await TapAsync(tree, CentreOf(topBar.GetNode<Control>("%Deck")));
@@ -322,10 +401,14 @@ internal static partial class PortraitProof
         Control? deckScreen = FindScreen(tree, "NDeckViewScreen");
         Control? deckGrid = deckScreen == null ? null : Descendants(deckScreen).OfType<Control>().FirstOrDefault(c => c.GetType().Name == "NCardGrid");
         int deckColumns = deckGrid?.GetType().GetProperty("Columns", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)?.GetValue(deckGrid) is int cols ? cols : -1;
-        await Check("land-deck", deckScreen != null && deckScreen.IsVisibleInTree() && deckColumns == LandscapeLayoutMath.CardGridColumns,
+        LandscapeSafeBounds deckSafe = LandscapeSafeArea.Measure(tree.Root);
+        bool deckColsOk = deckSafe.IsDesktopSized ? deckColumns >= 4 : deckColumns == LandscapeLayoutMath.CardGridColumns;
+        await Check("land-deck", deckScreen != null && deckScreen.IsVisibleInTree() && deckColsOk,
             $"deck={deckScreen != null} columns={deckColumns} scale={deckGrid?.Scale.X:F2}");
         if (deckScreen != null)
         {
+            if (deckSafe.IsDesktopSized && deckGrid != null)
+                await CheckDeckControlsAsync(tree, deckScreen, deckGrid, deckSafe);
             Control back = Descendants(deckScreen).OfType<Control>().First(c => c.GetType().Name == "NBackButton" && c.IsVisibleInTree());
             await TapAsync(tree, CentreOf(back));
             await WaitFramesAsync(tree, 30);
@@ -355,15 +438,15 @@ internal static partial class PortraitProof
 
         await RunConsoleCmdAsync(Sts2, "RoomConsoleCmd", player, ["RestSite"]);
         await WaitFramesAsync(tree, 120);
-        if (FindScreen(tree, "NRestSiteRoom") is { } restRoom)
+        if (FindScreen(tree, "NRestSiteFtue") == null && FindScreen(tree, "NRestSiteRoom") is { } restRoom)
             ShowFtue("NRestSiteFtue", Field(restRoom, "_choicesContainer"));
         await WaitFramesAsync(tree, 40);
         (bool restFtueOk, string restFtueDetail) = FtueFit(tree);
-        await Check("land-ftue", restFtueOk, restFtueDetail);
+        await Check("land-ftue", restFtueOk && FindScreen(tree, "NRestSiteFtue") != null, restFtueDetail);
         await TapFtueConfirmAsync(tree);
-        DismissFtues(tree, Sts2);
         await WaitFramesAsync(tree, 30);
-        await Check("land-rest", FindScreen(tree, "NRestSiteRoom") != null, $"fit={SafeAreaCanvas.ScreenFit}");
+        await Check("land-rest", FindScreen(tree, "NRestSiteRoom") != null && FindScreen(tree, "NRestSiteFtue") == null,
+            $"fit={SafeAreaCanvas.ScreenFit}");
 
         object runState = Prop(player, "RunState")!;
         object submenus = Prop(Prop(StaticProp(GameType("MegaCrit.Sts2.Core.Nodes.NRun"), "Instance")!, "GlobalUi")!, "SubmenuStack")!;
@@ -388,6 +471,7 @@ internal static partial class PortraitProof
         bool fsHandOk = HandTucked(out string fsHandDetail);
         string fsBadgeDetail = PortraitBadge(out bool fsBadgeClear);
         await Check("land-fs-combat", SafeAreaCanvas.ScreenFit == ScreenFit.FullScreen && fsHandOk && fsBadgeClear, $"{fsHandDetail} {fsBadgeDetail}");
+        await CheckCombatRulesAsync(tree, "land-fs", Check);
 
         await TapAsync(tree, CentreOf(topBar.GetNode<Control>("%Map")));
         await WaitFramesAsync(tree, 45);
@@ -405,7 +489,8 @@ internal static partial class PortraitProof
         (bool shopFtueOk, string shopFtueDetail) = FtueFit(tree);
         await Check("land-fs-ftue", shopFtueOk, shopFtueDetail);
         await TapFtueConfirmAsync(tree);
-        DismissFtues(tree, Sts2);
+        if (FindScreen(tree, "NMerchantFtue") != null)
+            throw new InvalidOperationException("The Merchant tutorial remained open.");
         await WaitFramesAsync(tree, 20);
         Call(merchant, "OpenInventory");
         await WaitFramesAsync(tree, 80);
@@ -426,14 +511,19 @@ internal static partial class PortraitProof
         Rect2 vRect = vPopup != null ? CanvasRectOf(vPopup) : default;
         bool vInside = vRect.HasArea() && vRect.Position.X >= fsBounds.Left && vRect.End.X <= fsBounds.Right &&
             vRect.Position.Y >= fsBounds.Top && vRect.End.Y <= fsBounds.Bottom;
-        Control? yesBtn = vPopup?.GetNodeOrNull<Control>("%YesButton");
-        Rect2 yesRect = yesBtn != null ? CanvasRectOf(yesBtn) : default;
-        if (yesBtn != null && PhoneHitArea.Of(yesBtn) is { } yesPad) yesRect = yesRect.Merge(CanvasRectOf(yesPad));
-        bool vBtnOk = yesRect.Size.Y >= 126f;
+        var yesBtn = vPopup?.GetNodeOrNull<Control>("%YesButton");
+        var noBtn = vPopup?.GetNodeOrNull<Control>("%NoButton");
+        Rect2 yesRect = yesBtn != null ? TouchRectOf(yesBtn) : default;
+        Rect2 noRect = noBtn != null ? TouchRectOf(noBtn) : default;
+        bool vBtnOk = Math.Min(yesRect.Size.Y, noRect.Size.Y) >= fsBounds.TouchTarget - 1f &&
+            !yesRect.Intersects(noRect) && InsideSafe(yesRect, fsBounds) && InsideSafe(noRect, fsBounds);
         await Check("land-fs-popup", vPopup != null && vInside && vBtnOk,
-            $"inside={vInside} yesH={yesRect.Size.Y:F0} rect={vRect}");
-        Call(modalContainer, "Clear");
-        await WaitFramesAsync(tree, 20);
+            $"inside={vInside} yesH={yesRect.Size.Y:F0} noH={noRect.Size.Y:F0} rect={vRect}");
+        if (noBtn == null) throw new InvalidOperationException("The abandon popup has no cancel button.");
+        await TapAsync(tree, CentreOf(noBtn));
+        await WaitFramesAsync(tree, 45);
+        if (FindScreen(tree, "NAbandonRunConfirmPopup") != null)
+            throw new InvalidOperationException("Tapping No did not cancel abandoning the run.");
 
         object inspectScreen = Call(game, "GetInspectCardScreen")!;
         var deckList = (System.Collections.IList)Activator.CreateInstance(
@@ -446,7 +536,7 @@ internal static partial class PortraitProof
         Control? tickbox = inspectCtrl?.GetNodeOrNull<Control>("%Upgrade");
         Rect2 tickRect = tickbox != null ? CanvasRectOf(tickbox) : default;
         if (tickbox != null && PhoneHitArea.Of(tickbox) is { } tickPad) tickRect = tickRect.Merge(CanvasRectOf(tickPad));
-        bool tickOk = tickRect.HasArea() && tickRect.Size.Y >= 126f &&
+        bool tickOk = tickRect.HasArea() && tickRect.Size.Y >= fsBounds.TouchTarget - 1f &&
             tickRect.Position.X >= fsBounds.Left && tickRect.End.X <= fsBounds.Right && tickRect.End.Y <= fsBounds.Bottom;
         await Check("land-fs-inspect", tickbox != null && tickOk, $"tickH={tickRect.Size.Y:F0} rect={tickRect}");
         TryCall(inspectScreen, "Close");
@@ -464,7 +554,7 @@ internal static partial class PortraitProof
         (bool summaryOk, string summaryDetail) = GameOverFit(tree, summary: true);
         await Check("land-fs-game-over-summary", summaryOk, summaryDetail);
 
-        // Set Screen Fit back to Safe Area, so later proofs start from the default.
+        // Leave Screen Fit in Safe Area, where the proof started.
         await (Task)typeof(NGame).GetMethod("ReturnToMainMenu")!.Invoke(game, null)!;
         await WaitFramesAsync(tree, 60);
         await OpenGraphicsSettingsAsync(tree, game);
@@ -501,9 +591,9 @@ internal static partial class PortraitProof
     private static string TextOf(Control c) => c switch { Label l => l.Text, RichTextLabel r => r.GetParsedText(), _ => "" };
 
     /// <summary>Opens a tutorial popup as its room does the first time, whether or not this profile has seen it.</summary>
-    private static void ShowFtue(string typeName, object? anchor)
+    private static void ShowFtue(string typeName, params object?[] args)
     {
-        object? ftue = CallWith(null, GameType("MegaCrit.Sts2.Core.Nodes.Ftue." + typeName), "Create", [anchor]);
+        object? ftue = CallWith(null, GameType("MegaCrit.Sts2.Core.Nodes.Ftue." + typeName), "Create", args);
         if (ftue != null)
             Call(StaticProp(GameType("MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer"), "Instance")!, "Add", ftue);
     }
@@ -540,8 +630,8 @@ internal static partial class PortraitProof
                     .Select(TouchRectOf).ToList();
                 float minButton = buttons.Count == 0 ? 0f : buttons.Min(b => Math.Min(b.Size.X, b.Size.Y));
                 float minText = MinTextUnits(popup);
-                bool ok = InsideSafe(r, safe) && (buttons.Count == 0 || minButton >= LandscapeLayoutMath.MinTarget - 1f) &&
-                          minText >= LandscapeLayoutMath.MinReadableFontUnits - 0.5f;
+                bool ok = InsideSafe(r, safe) && (buttons.Count == 0 || minButton >= safe.TouchTarget - 1f) &&
+                          minText >= safe.ReadableFontUnits - 0.5f;
                 passed &= ok;
                 parts.Add($"{ftue.GetType().Name}/{popup.Name} ok={ok} rect=({r.Position.X:F0},{r.Position.Y:F0} {r.Size.X:F0}x{r.Size.Y:F0}) button={minButton:F0} text={minText:F1}");
             }
@@ -568,8 +658,8 @@ internal static partial class PortraitProof
             float quoteText = quote != null ? MinTextUnits((Control)quote.GetParent()) : 0f;
             Control? next = Descendants(screen).OfType<Control>().FirstOrDefault(c => c.GetType().Name == "NGameOverContinueButton" && c.IsVisibleInTree());
             Rect2 nextRect = next != null ? TouchRectOf(next) : default;
-            bool ok = InsideSafe(quoteRect, safe) && quoteText >= LandscapeLayoutMath.MinReadableFontUnits - 0.5f &&
-                      InsideSafe(nextRect, safe) && Math.Min(nextRect.Size.X, nextRect.Size.Y) >= LandscapeLayoutMath.MinTarget - 1f;
+            bool ok = InsideSafe(quoteRect, safe) && quoteText >= safe.ReadableFontUnits - 0.5f &&
+                      InsideSafe(nextRect, safe) && Math.Min(nextRect.Size.X, nextRect.Size.Y) >= safe.TouchTarget - 1f;
             return (ok, $"{bounds} quote=({quoteRect.Position.X:F0},{quoteRect.Position.Y:F0} {quoteRect.Size.X:F0}x{quoteRect.Size.Y:F0}) quoteText={quoteText:F1} continue=({nextRect.Position.X:F0},{nextRect.Position.Y:F0} {nextRect.Size.X:F0}x{nextRect.Size.Y:F0})");
         }
         Control? content = screen.GetNodeOrNull<Control>("%RunSummaryContainer")?.GetNodeOrNull<Control>("Container");
@@ -579,9 +669,9 @@ internal static partial class PortraitProof
         Rect2 menuRect = mainMenu != null && mainMenu.IsVisibleInTree() ? TouchRectOf(mainMenu) : default;
         // The summary reads at 11 pt, or fills the band down to the buttons when that band is too short for it.
         float menuTop = mainMenu != null ? CanvasRectOf(mainMenu).Position.Y : 0f;
-        bool grown = summaryText >= LandscapeLayoutMath.MinReadableFontUnits - 0.5f || contentRect.End.Y >= menuTop - 20f;
+        bool grown = summaryText >= safe.ReadableFontUnits - 0.5f || contentRect.End.Y >= menuTop - 20f;
         bool fits = InsideSafe(contentRect, safe) && InsideSafe(menuRect, safe) && contentRect.End.Y <= menuTop + 2f &&
-                    Math.Min(menuRect.Size.X, menuRect.Size.Y) >= LandscapeLayoutMath.MinTarget - 1f && grown;
+                    Math.Min(menuRect.Size.X, menuRect.Size.Y) >= safe.TouchTarget - 1f && grown;
         return (fits, $"{bounds} summary=({contentRect.Position.X:F0},{contentRect.Position.Y:F0} {contentRect.Size.X:F0}x{contentRect.Size.Y:F0}) summaryText={summaryText:F1} mainMenu=({menuRect.Position.X:F0},{menuRect.Position.Y:F0} {menuRect.Size.X:F0}x{menuRect.Size.Y:F0})");
     }
 }

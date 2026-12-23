@@ -30,7 +30,7 @@ public static class SettingsScreen
     public const string LowerIdleSubtitle = "Drops to 30 fps while you are not touching the screen";
     public const string ResolutionPendingNote = "Reopen to apply";
     public const string PerformanceFooter =
-        "Battery saver presets update the choices below together. Render resolution is read when the app opens, so a change takes effect after reopening the app.";
+        "Battery saver presets set render resolution, idle frame rate and cool down together. Render resolution is read when the app opens, so a change takes effect after reopening the app.";
 
     public static string CoolDownSubtitle(string device = "iPhone") =>
         $"Lowers frame rate when this {device} gets warm";
@@ -43,7 +43,7 @@ public static class SettingsScreen
             ? "Applies when playing in landscape. Safe area adds black side bars beside the notch or Dynamic Island; Full screen stretches edge-to-edge."
             : settings.ScreenFit == ScreenFit.FullScreen
                 ? "Full screen stretches landscape edge-to-edge across the entire display; HUD edges may sit near the notch or rounded corners."
-                : "Safe area adds black side bars beside the notch or Dynamic Island so nothing at the edges is clipped.";
+                : "Safe area adds black side bars beside the notch or Dynamic Island so nothing at the edges sits near them.";
 
     public static string[] BatteryPresetOptions(PhoneGraphicsSettings settings) =>
         settings.Preset == BatteryPreset.Custom ? PresetOptionsWithCustom : PresetOptions;

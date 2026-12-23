@@ -52,7 +52,7 @@ public sealed partial class LauncherView
         return [_backupsSection, _backupRestore, _backupDelete];
     }
 
-    public void ShowBackups(IReadOnlyList<SaveBackupEntry> backups, bool canShare = true, bool canImport = true)
+    public void ShowBackups(IReadOnlyList<SaveBackupEntry>? backups, bool canShare = true, bool canImport = true)
     {
         _dynamicButtons.Clear();
         ClearChildren(_backupsSection);
@@ -100,7 +100,11 @@ public sealed partial class LauncherView
         }
         _backupsSection.AddChild(actionsGroup);
 
-        if (backups.Count == 0)
+        if (backups == null)
+        {
+            _backupsSection.AddChild(LauncherControls.FooterNote("Reopen Save backups to check for backups again."));
+        }
+        else if (backups.Count == 0)
         {
             var card = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Pass };
             card.AddThemeStyleboxOverride("panel", LauncherTheme.CardBox(padX: 36, padY: 36));
@@ -157,7 +161,7 @@ public sealed partial class LauncherView
         title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         box.AddChild(title);
         box.AddChild(LauncherTheme.Text(entry.CreatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-            LauncherTheme.Figures, LauncherTheme.SmallSize, LauncherTheme.InkSecondary));
+            LauncherTheme.Figures, LauncherTheme.BodySize, LauncherTheme.Ink));
 
         var stats = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         stats.AddThemeConstantOverride("separation", 16);
@@ -166,16 +170,9 @@ public sealed partial class LauncherView
         stats.AddChild(StatCell("Size", AppStorage.FormatBytes(entry.TotalBytes)));
         box.AddChild(stats);
 
-        string device = LauncherTheme.DeviceNoun();
-        string note = entry.Kind switch
-        {
-            SaveBackupKind.BeforeCloudSend =>
-                $"This backup holds the Steam Cloud files that were replaced during a Send. Restoring puts them back on this {device}; use Send afterward if you also want to push them to Steam Cloud.",
-            SaveBackupKind.BeforeModdedSync =>
-                $"Restoring replaces only your modded saves folder. Your standard saves and settings on this {device} stay untouched.",
-            _ =>
-                $"Restoring replaces the saves on this {device} while keeping your settings. Your current saves are backed up first.",
-        };
+        string note = RestoreNote(entry);
+        if (entry.HasModded && entry.Kind != SaveBackupKind.BeforeModdedSync)
+            note = "The totals above cover Standard saves only.\n" + note;
         var body = LauncherTheme.Text(note, LauncherTheme.Body, LauncherTheme.SmallSize, LauncherTheme.InkSecondary);
         body.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         body.AddThemeConstantOverride("line_spacing", 8);
@@ -186,6 +183,22 @@ public sealed partial class LauncherView
 
         Show(null, "", form: false, navTitle: "Backup details", visible: [_backupsSection, _backupRestore, _backupDelete, _back]);
         _lastDynamicRebuild = () => ShowBackupDetail(entry);
+    }
+
+    internal static string RestoreNote(SaveBackupEntry entry)
+    {
+        string effect = entry.Kind switch
+        {
+            SaveBackupKind.BeforeCloudSend =>
+                "Restoring puts these files back in Standard saves. If you have Modded saves, they also get the restored profiles. Steam Cloud stays unchanged.",
+            SaveBackupKind.BeforeModdedSync =>
+                "Restoring replaces only Modded saves. Standard saves stay unchanged.",
+            _ when entry.HasModded =>
+                "Restoring replaces both Standard and Modded saves.",
+            _ =>
+                "This backup has no Modded saves. Restoring replaces Standard saves and removes any current Modded saves.",
+        };
+        return effect + $"\nAny existing saves are backed up first under \"{SaveBackupStore.DescribeKind(SaveBackupKind.BeforeRestore)}\". Current device settings are kept.";
     }
 
     private static (Color Well, Color Glyph) BackupIconStyle(SaveBackupKind kind) => kind switch

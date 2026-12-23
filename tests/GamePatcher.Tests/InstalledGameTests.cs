@@ -37,8 +37,8 @@ internal static class InstalledGame
 }
 
 /// <summary>
-/// The app's preparation on each tested version, pinned to its output. Update a pin when a patch changes on purpose, and only
-/// after a fight on the phone: nothing else tells whether the new assembly plays.
+/// The app's preparation on each tested version, pinned to an output that was played on the phone: nothing else tells whether a
+/// changed assembly plays.
 /// </summary>
 public sealed class InstalledGameTests : IDisposable
 {
@@ -48,8 +48,8 @@ public sealed class InstalledGameTests : IDisposable
     /// </summary>
     private static readonly Dictionary<string, (string Plain, string ModsOn)> Pins = new()
     {
-        ["0.115.0"] = ("a6c5cdf8e5cecc51030991c451f643d9431d8463c0594637ca7e3ca3cd930062", "673bb251c42912e2e6afcffbe74db28359ac57458034c9dc21e7269b22a92c5b"),
-        ["0.111.1"] = ("a704fb9ee63ebd0910d406608b44097bb7b5b43ee8dc4b9c0474b1beedd57707", "01a8ac55790d034177386a3aab1aee365f877e6be91edfa0d42dde9b80fff445"),
+        ["0.115.0"] = ("ac782e97d5c9f35ccaf118646b177a838a712a8dc9b4a042207aefa54e5592d8", "1e08645281657dcde8527d02775222784e74fe2746cb812dd23fd1a39de5898e"),
+        ["0.111.1"] = ("65e5749ae51981392426d1cc642b441628d6824f074107a011b2083867f2a0f6", "e736a051efd7544f0a82c8247310b10cbaee551b8b7696fe27916c25baa0ebd2"),
     };
 
     internal static string PlayedSha256 => Pins[InstalledGame.Profile!.Version].Plain;

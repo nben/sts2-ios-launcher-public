@@ -71,7 +71,7 @@ public sealed class GamePackPreparation(string gameFolder, string version, strin
         {
             return new PreparationResult(PreparationStatus.Refused, earlier == null
                 ? $"The game files are incomplete: {GamePack} is missing."
-                : "This version of the app needs the game's files again, because the game's pack on this iPhone is damaged or was made differently.");
+                : "This version of the app needs the game's files again, because the prepared game pack is damaged or was made differently.");
         }
 
         string pin = Sha256Of(pack);

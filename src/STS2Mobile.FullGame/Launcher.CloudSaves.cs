@@ -20,11 +20,7 @@ public partial class Launcher
     {
         _send = new CloudSaveSendFlow(_view, _login);
         _view.CloudSavesRequested += () => OpenCloudSavesAsync().FireAndForget("Cloud saves");
-        _view.CloudSaveSetChanged += set =>
-        {
-            _cloudSaveSet = set;
-            OpenCloudSavesAsync(preserveNotice: false).FireAndForget("Cloud saves");
-        };
+        _view.CloudSaveSetChanged += set => _cloudSaveSet = set;
         _view.CloudGetRequested += () => RunAsync(null, "Connecting to Steam...", _login.ConnectAndVerifyAsync, GetCloudSavesAsync).FireAndForget("Cloud saves");
         _view.CloudSendRequested += () => RunAsync(null, "Connecting to Steam...", _login.ConnectAndVerifyAsync, SendCloudSavesAsync).FireAndForget("Cloud send");
     }
@@ -34,33 +30,26 @@ public partial class Launcher
         int generation = ++_screenGeneration;
         string userRoot = ProjectSettings.GlobalizePath("user://");
         bool modsEnabled = ModLaunchSettings.Read(LauncherFolder);
-        LocalSaveSummary summary;
-        int backupCount;
+        LocalSaveSummary? summary = null;
+        int? backupCount = null;
         try
         {
             string? account = _login.HasStoredCredentials ? TryAccountId() : null;
             if (account != null)
             {
-                (summary, backupCount) = await Task.Run(() =>
-                    (new SaveImportStore(userRoot).SummarizeLocal(account), new SaveBackupStore(userRoot).List(account).Count));
-            }
-            else
-            {
-                summary = EmptyLocalSummary();
-                backupCount = 0;
+                summary = await Task.Run(() => new SaveImportStore(userRoot).SummarizeLocal(account));
+                backupCount = await Task.Run(() => new SaveBackupStore(userRoot).List(account).Count);
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
-            GD.PushError("Could not inspect local saves: " + error.Message);
-            summary = EmptyLocalSummary();
-            backupCount = 0;
+            GD.PushError("Could not inspect local saves or backups: " + error.Message);
         }
 
         if (generation != _screenGeneration || _gameStarted) return;
         EnterSubScreen(SubScreen.CloudSaves);
         if (!preserveNotice) _view.SetNotice(null);
-        if (!modsEnabled && summary.Modded.Files == 0) _cloudSaveSet = SaveSetKind.Standard;
+        if (!modsEnabled && (summary?.Modded.Files ?? 0) == 0) _cloudSaveSet = SaveSetKind.Standard;
         _view.ShowCloudSaves(summary, modsEnabled, _cloudSaveSet, backupCount);
     }
 
@@ -85,7 +74,4 @@ public partial class Launcher
         try { return _login.SteamId.ToString(); }
         catch (InvalidOperationException) { return null; }
     }
-
-    private static LocalSaveSummary EmptyLocalSummary() =>
-        new(new SaveSetSummary(0, 0, 0, null), new SaveSetSummary(0, 0, 0, null), true, false);
 }

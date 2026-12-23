@@ -29,9 +29,9 @@ To build it yourself (with no Mac, see [Install without a Mac](#install-without-
 - A Mac with Apple silicon (M1 or later) and about 20 GB free.
 - Xcode 27.2 (other versions are refused), opened once, with your Apple ID added in **Settings > Apple
   Accounts**. A free Apple ID works.
-- An iPhone and its cable, with about 5.5 GB free during setup and 2.5 GB after. Tested on an iPhone 11 Pro;
-  the build allows iOS 15 or later, but other models are untested. An iPad works too, so far checked only on
-  the simulator (see [iPad and LiveContainer](#ipad-and-livecontainer)).
+- An iPhone with iOS 15 or later and its cable, with about 5.5 GB free during setup and 2.5 GB after.
+  I've tested the app on an iPhone 11 Pro. I've also checked the layout on the iPhone SE (3rd generation),
+  18 Pro, both iPhone Duo screens and [iPad](#ipad-and-livecontainer) in the simulator.
 - A Steam account that owns Slay the Spire 2. The game does not need to be on the Mac.
 
 ## Install
@@ -120,6 +120,9 @@ minutes) and warms up its effects (about 6 minutes). Keep the app open during se
 again to continue. When it asks, close the app and reopen it. If the saved effects are missing or incomplete,
 the app warms them up again without another download.
 
+When both versions are available, choose **Stable version** for the regular Steam release or
+**Beta version** to try changes still in testing. A save from one version may not open in the other.
+
 After that it opens on **Play**, which starts the game without connecting to Steam, so you can play offline:
 your ownership was already checked when you signed in and downloaded. Below it, **Settings** configures
 Appearance (`System`, `Light` or `Dark`), launch orientation (`Start in Landscape` or `Start in Portrait`),
@@ -131,17 +134,24 @@ cache), offers **Clear shader cache** (effects are prepared again at the next st
 **Save backups** (manual backups, validated `.zip` save export/import via Files and the Share Sheet, and
 automatic backups made before Cloud Get, Cloud Send, branch switches, Unlock all, restores, and imports),
 **Share game log**, and **Unlock all** (the game's own `unlock all` command, applied when the game starts
-next, after a backup of your saves); and **About** shows the app's version, what it sends where, and the
-components it holds. None of them touch your saves without asking. After Unlock all, do not press Send under
-Cloud saves if you want to keep the progress you have on a computer.
+next, after a backup of your saves); and **About** shows the app's version, what it sends where, the
+components it holds, and a link to the app's releases on GitHub, where you can see whether a newer version
+is out. None of them touch your saves without asking. After Unlock all, do not press Send under Cloud saves
+if you want to keep the progress you have on a computer.
+
+If you have both **Standard saves** and **Modded saves**, choose which to send under **Cloud saves**.
+Both use the same save slots on Steam. **Get from Steam Cloud** updates both sets of profiles on
+your iPhone. It can replace your Modded profiles even when your Standard saves already match Steam.
 
 ## Touch controls
 
 The game starts in landscape, or upright when **Start in Portrait** is picked in launcher **Settings**. In either orientation, drag a hand card to play it in one motion, tap a card to
 raise it upright in place in the hand with its keyword tips (tap empty space or tap it again to lower it,
 or tap another card to switch), or long press to open full inspection with View Upgrades. In landscape the card
-follows your finger until the targeting arrow appears. Touch controls give haptic feedback, which can be turned
-off under **Settings > Graphics** or launcher **Settings**. Tap a pile to see its cards and use Back
+follows your finger until the targeting arrow appears. Enemy damage stays visible over the arrow.
+If a description covers **End Turn**, tapping the text dismisses it.
+Touch controls give haptic feedback, which can be turned off under **Settings > Graphics** or launcher **Settings**.
+Tap a pile to see its cards and use Back
 to return to the fight. On the loot screen, tap an owned potion to read its effect. Tap outside the potion menu to dismiss it.
 In portrait, tap **Add a card to your deck** once to open the offer.
 When choosing cards from a grid, drag from a card to scroll or hold a card to inspect it. Back keeps your
@@ -151,16 +161,24 @@ to the loot list. **Skip Rewards** leaves that list. For a card or relic choice,
 **Choose** takes the selection. When both actions are available, **Skip** is on the left and **Choose** is
 on the right. In the shop, tap a card to read its name and rules beside **Buy**. Tap another offer
 to compare. To purchase the selected item at the displayed price, tap **Buy** or tap the item again.
-In landscape, the combat hand sits low as in Slay the Spire 1 on iOS. Each card shows its cost, title, and art above
+
+Tap the room or boss icon to see its details. In Daily and Custom runs, tap a modifier to read what it does.
+In Blitz, the route is at the top of the screen. Tap a floor you've visited to see what happened there, or
+tap the last icon to see which boss you'll fight. The Blitz shop shows how many choices you have left.
+Tap an offer to read it, then tap **Choose** to take it.
+
+In landscape, your hand fans out along the bottom of the screen. Each card shows its cost, title, and art above
 the Home indicator, and a tap raises it whole to read its text. Deck and pile grids show five larger cards per row.
-The Ascension badge sits beside the character portrait. The Top Bar, Potions, Relics, Energy, End Turn, and the
+The Ascension badge sits beside the character portrait. The potions sit beside your gold when there's room
+and below the bar when there isn't. If you have the run timer on, it's on the top bar in both orientations.
+Tap a relic below the bar to inspect it. The Top Bar, Potions, Relics, Energy, End Turn, and the
 Draw and Discard piles are sized for a phone, and hover tips keep clear of enemy intents. The Map Legend is a drawer
 that folds away, and map nodes have larger touch areas that do not overlap. The map shows as many floors as on a
 computer. Rewards, the Shop, deck and pile grids, Events, the Rest Site, Pause, Settings, Character Select, the Main
 Menu, Game Over, and tutorial tips are larger.
 
-Landscape uses **Safe area** screen fit by default, adding black side bars beside the notch or Dynamic Island so nothing at the
-edges is clipped; you can switch live between **Safe area** and **Full screen** (edge-to-edge) in the game's
+Landscape uses **Full screen** screen fit by default, drawing edge to edge across the display; **Safe area** adds black
+side bars beside the notch or Dynamic Island so nothing at the edges sits near them. You can switch live between the two in the game's
 **Settings > Graphics** or in launcher **Settings**. To play with the iPhone upright, open the game's
 **Settings > Graphics** and turn on **Portrait Mode** (or pick **Start in Portrait** in launcher **Settings**);
 the game turns at once, also in the middle of a run, and turning it off goes back to landscape. **Set Portrait

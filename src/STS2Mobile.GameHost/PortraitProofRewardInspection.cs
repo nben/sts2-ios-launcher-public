@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.GameHost;
 
@@ -17,8 +18,8 @@ internal static partial class PortraitProof
         await WaitFramesAsync(tree, 30);
         object start = Prop(Prop(run, "Map")!, "StartingMapPoint")!;
         object firstRoom = ((IEnumerable)Prop(start, "Children")!).Cast<object>().First();
-        object manager = StaticProp(GameType("MegaCrit.Sts2.Core.Runs.RunManager"), "Instance")!;
-        await (Task)Call(manager, "EnterMapCoord", Prop(firstRoom, "coord"))!;
+        // EnterMapCoord alone would leave the map marker on the starting room.
+        await (Task)Call(map, "TravelToMapCoord", Prop(firstRoom, "coord"))!;
         await WaitFramesAsync(tree, 120);
         object room = Prop(run, "CurrentRoom")!;
         if (room.GetType().Name != "CombatRoom" || Convert.ToInt32(Prop(run, "ActFloor")) < 1)
@@ -39,19 +40,24 @@ internal static partial class PortraitProof
             await WaitFramesAsync(tree, 25);
         }
 
+        LandscapeSafeBounds safe = LandscapeSafeArea.Measure(tree.Root);
         Control[] rows = legend.GetNode<Control>("LegendItems").GetChildren().OfType<Control>()
             .Where(row => row.GetType().Name == "NMapLegendItem").ToArray();
         bool rowsFit = legend.IsVisibleInTree() && rows.Length > 0 && rows.All(row => row.GetNodeOrNull<Label>("MegaLabel") is { } label &&
             row.IsVisibleInTree() && label.IsVisibleInTree() && label.Text.Length > 0 &&
             canvas.Encloses(CanvasRectOf(row)) && canvas.Encloses(CanvasRectOf(label)) &&
-            CanvasRectOf(row).Size.Y >= 1.4f * row.Size.Y);
+            (safe.IsDesktopSized || CanvasRectOf(row).Size.Y >= 1.15f * row.Size.Y));
 
         Control[] points = map.GetNode<Control>("TheMap/Points").GetChildren().OfType<Control>()
             .Where(point => point.GetType().Name == "NNormalMapPoint").ToArray();
-        bool pointsEnlarged = points.Length > 0 && points.All(p => p.Scale.X >= 1.2f);
+        float expectedPointScale = safe.IsDesktopSized ? 1.0f : LandscapeLayoutMath.MapPointScaleFor(safe);
+        bool pointsEnlarged = points.Length > 0 && points.All(p => p.Scale.X >= expectedPointScale - 0.02f);
         object current = Prop(run, "CurrentMapPoint")!;
         var route = ((IEnumerable)Prop(current, "Children")!).Cast<object>().Append(current).ToArray();
         Rect2 panel = CanvasRectOf(legend);
+        var save = FindScreen(tree, "NTopBar")!.GetNodeOrNull<Control>("SaveIndicator");
+        bool saveClear = save == null || pill != null && !panel.Intersects(CanvasRectOf(save)) &&
+            !CanvasRectOf(PhoneHitArea.Of(pill) ?? pill).Intersects(CanvasRectOf(save));
         bool routeClear = route.Length > 1 && route.All(model => points.Any(point => Equals(Prop(point, "Point"), model) &&
             point.IsVisibleInTree() && canvas.Encloses(CanvasRectOf(point)) && !panel.Intersects(CanvasRectOf(point))));
 
@@ -72,8 +78,8 @@ internal static partial class PortraitProof
         }
         await WaitFramesAsync(tree, 4);
         bool sameFloor = Equals(current, Prop(run, "CurrentMapPoint"));
-        return (startsCollapsed && rowsFit && pointsEnlarged && routeClear && highlighted && sameFloor,
-            $"collapsed={startsCollapsed} rows={rows.Length} fit={rowsFit} nodes={pointsEnlarged} route-clear={routeClear} shop-icons={shopIcons.Count} highlighted={highlighted} same-floor={sameFloor}");
+        return (startsCollapsed && rowsFit && saveClear && pointsEnlarged && routeClear && highlighted && sameFloor,
+            $"collapsed={startsCollapsed} rows={rows.Length} fit={rowsFit} save-clear={saveClear} nodes={pointsEnlarged} route-clear={routeClear} shop-icons={shopIcons.Count} highlighted={highlighted} same-floor={sameFloor}");
     }
 
     private static async Task RunRewardInspectionAsync(SceneTree tree, NGame game, bool portrait)

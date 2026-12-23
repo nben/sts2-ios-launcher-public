@@ -22,12 +22,14 @@ internal sealed class PortraitControlSnapshot
     private bool _visible;
 
     public bool CaptureVisible { get; private set; }
+    public bool ThemeOnly { get; set; }
     public float InitialOffsetLeft => _offsetLeft;
     public float InitialOffsetRight => _offsetRight;
     public float InitialOffsetTop => _offsetTop;
     public float InitialOffsetBottom => _offsetBottom;
     public Vector2 InitialScale => _scale;
     public Vector2 InitialCustomMinimumSize => _customMinimumSize;
+    public int InitialSeparation => _themeConstants["separation"].Value;
 
     public PortraitControlSnapshot(Control control, bool captureVisible)
     {
@@ -64,6 +66,16 @@ internal sealed class PortraitControlSnapshot
 
     public void Restore(Control control)
     {
+        if (!ThemeOnly) RestoreLayout(control);
+        foreach ((string name, (bool has, int val)) in _themeConstants)
+        {
+            if (has) control.AddThemeConstantOverride(name, val);
+            else control.RemoveThemeConstantOverride(name);
+        }
+    }
+
+    private void RestoreLayout(Control control)
+    {
         control.AnchorLeft = _anchorLeft;
         control.AnchorTop = _anchorTop;
         control.AnchorRight = _anchorRight;
@@ -81,10 +93,5 @@ internal sealed class PortraitControlSnapshot
         control.SizeFlagsHorizontal = _sizeFlagsHorizontal;
         control.SizeFlagsVertical = _sizeFlagsVertical;
         if (CaptureVisible) control.Visible = _visible;
-        foreach ((string name, (bool has, int val)) in _themeConstants)
-        {
-            if (has) control.AddThemeConstantOverride(name, val);
-            else control.RemoveThemeConstantOverride(name);
-        }
     }
 }

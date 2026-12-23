@@ -12,6 +12,7 @@ internal static class PhonePatches
         // A touchscreen has no pointer to restyle; each attempt would log an engine warning with a backtrace.
         new("No mouse cursor", false, patch =>
             patch.Noop(patch.Method("MegaCrit.Sts2.Core.Nodes.CommonUi.NCursorManager", "UpdateCursor"), "No mouse cursor on a touchscreen.")),
+        new("Keep the pointer on the tapped control when screens change", false, KeepPointerPosition),
         new("A card let go below the play zone goes back", false, CancelCardReleasedBelowPlayZone),
         new("The game fills the screen", false, FillScreen),
         new("The game keeps clear of the notch and the island", false, KeepClearOfTheNotch),
@@ -50,9 +51,35 @@ internal static class PhonePatches
         patch.Record(loadQueue.FullName, $"Keep at most {phoneLoadsInFlight} background loads in flight instead of {desktopLoadsInFlight}, to bound memory while loading.");
     }
 
-    // Touch has no right click, the desktop way to put back a card that was picked up. Without this, a card
-    // released before it reaches the play zone would stay attached to the last touch position with no way
-    // to choose another. Releasing it there cancels the play, as a right click does.
+    // The game refreshes hover by sending a mouse motion. ParseInputEvent expects window
+    // coordinates, so a viewport position would apply the canvas scale and letterbox twice.
+    private static void KeepPointerPosition(GamePatch patch)
+    {
+        var method = patch.Method("MegaCrit.Sts2.Core.Nodes.CommonUi.NControllerManager", "OnScreenContextChanged");
+        var body = method.Body;
+        var read = body.Instructions.Single(i => i.Operand is MethodReference
+            { Name: "GetMousePosition", DeclaringType.FullName: "Godot.Viewport", ReturnType.FullName: "Godot.Vector2" });
+        var mouse = (MethodReference)read.Operand;
+        var transform = new TypeReference("Godot", "Transform2D", patch.Module, mouse.DeclaringType.Scope, true);
+        var final = new MethodReference("GetFinalTransform", transform, mouse.DeclaringType) { HasThis = true };
+        var multiply = new MethodReference("op_Multiply", mouse.ReturnType, transform);
+        multiply.Parameters.Add(new ParameterDefinition(transform));
+        multiply.Parameters.Add(new ParameterDefinition(mouse.ReturnType));
+
+        body.SimplifyMacros();
+        var viewport = new VariableDefinition(mouse.DeclaringType);
+        body.Variables.Add(viewport);
+        var il = body.GetILProcessor();
+        il.InsertBefore(read, il.Create(OpCodes.Dup));
+        il.InsertBefore(read, il.Create(OpCodes.Stloc, viewport));
+        il.InsertBefore(read, il.Create(OpCodes.Callvirt, final));
+        il.InsertBefore(read, il.Create(OpCodes.Ldloc, viewport));
+        il.InsertAfter(read, il.Create(OpCodes.Call, multiply));
+        body.OptimizeMacros();
+        patch.Record(method.FullName, "Send the hover position in window coordinates.");
+    }
+
+    // Without right click, a card released below the play zone would stay attached to the finger.
     private static void CancelCardReleasedBelowPlayZone(GamePatch patch)
     {
         var cardPlayInput = patch.Method("MegaCrit.Sts2.Core.Nodes.Combat.NMouseCardPlay", "_Input");

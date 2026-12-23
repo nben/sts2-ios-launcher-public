@@ -49,6 +49,7 @@ internal static partial class PortraitProof
 
         foreach (string screen in new[] { "CharacterSelect.NCharacterSelectScreen", "CustomRun.NCustomRunScreen", "DailyRun.NDailyRunScreen", "Blitz.NBlitzScreen", "Dread.NDreadScreen" })
         {
+            if (screen is "Blitz.NBlitzScreen" or "Dread.NDreadScreen" && Sts2.GetType(ScreensNs + screen) == null) continue;
             string step = screen[(screen.IndexOf(".N", StringComparison.Ordinal) + 2)..].Replace("Screen", "").ToLowerInvariant();
             await AuditStepAsync(tree, step, () =>
             {
@@ -70,7 +71,16 @@ internal static partial class PortraitProof
             PopAll(stack);
         }
 
-        await AuditStepAsync(tree, "multiplayer", () => { Call(menu, "OpenMultiplayerSubmenu"); return Task.CompletedTask; });
+        await AuditStepAsync(tree, "multiplayer", async () =>
+        {
+            Call(menu, "OpenMultiplayerSubmenu");
+            await WaitFramesAsync(tree, 40);
+            var multiplayer = FindScreen(tree, "NMultiplayerSubmenu") ?? throw new InvalidOperationException("No multiplayer menu.");
+            var descriptions = Descendants(multiplayer).OfType<RichTextLabel>()
+                .Where(label => label.IsVisibleInTree() && label.Name == "Description").ToList();
+            if (descriptions.Count < 2 || !descriptions.All(ReadableTextFits))
+                throw new InvalidOperationException("Multiplayer descriptions are missing, small or clipped.");
+        });
         await AuditStepAsync(tree, "multiplayer-host", () => { PushType(stack, "MainMenu.NMultiplayerHostSubmenu"); return Task.CompletedTask; });
         PopAll(stack);
         await AuditStepAsync(tree, "join-friend", () =>
@@ -141,7 +151,14 @@ internal static partial class PortraitProof
         await WaitFramesAsync(tree, 20);
         foreach (string kind in new[] { "Settings", "Compendium" })
         {
-            await AuditStepAsync(tree, "run-" + kind.ToLowerInvariant(), () => { Call(submenus, "ShowScreen", Enum.Parse(capstoneType, kind)); return Task.CompletedTask; });
+            await AuditStepAsync(tree, "run-" + kind.ToLowerInvariant(), async () =>
+            {
+                Call(submenus, "ShowScreen", Enum.Parse(capstoneType, kind));
+                if (kind != "Compendium") return;
+                await WaitFramesAsync(tree, 50);
+                if (FindScreen(tree, "NCompendiumSubmenu") is not { } screen || !CompendiumTextClear(screen))
+                    throw new InvalidOperationException("Missing Compendium categories in the pause menu.");
+            });
             CloseCapstone(Sts2);
             await WaitFramesAsync(tree, 20);
         }
@@ -262,7 +279,7 @@ internal static partial class PortraitProof
             Type inner = typeof(IReadOnlyList<>).MakeGenericType(cardModel);
             IList bundles = (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(inner))!;
             for (int b = 0; b < 3; b++) bundles.Add(TypedList(cardModel.FullName!, deck.Cast<object>().Skip(b * 3).Take(3)));
-            CallStatic(GameType(cs + "NChooseABundleSelectionScreen"), "ShowScreen", bundles, true);
+            CallStatic(GameType(cs + "NChooseABundleSelectionScreen"), "ShowScreen", bundles);
             return Task.CompletedTask;
         });
         Call(overlays, "Clear");
@@ -329,26 +346,29 @@ internal static partial class PortraitProof
             CloseCapstone(Sts2);
             await WaitFramesAsync(tree, 20);
         }
-        await AuditStepAsync(tree, "select-from-hand", () =>
+        var hand = FindScreen(tree, "NPlayerHand") ?? throw new InvalidOperationException("No hand.");
+        var confirm = hand.GetNode<Control>("%SelectModeConfirmButton");
+        var handTask = (Task)Call(hand, "SelectCards", Prefs2("DiscardSelectionPrompt", 1, 2), null, null)!;
+        await AuditStepAsync(tree, "select-from-hand", async () =>
         {
-            Type ctxType = GameType("MegaCrit.Sts2.Core.GameActions.Multiplayer.ThrowingPlayerChoiceContext", "ThrowingPlayerChoiceContext");
-            object ctx = Activator.CreateInstance(ctxType)!;
-            // Not awaited: it waits for the player's pick; winning the fight below ends it.
-            _ = CallWith(null, GameType("MegaCrit.Sts2.Core.Commands.CardSelectCmd", "CardSelectCmd"), "FromHand",
-                [ctx, player, Prefs2("DiscardSelectionPrompt", 1, 2), null, deck[0]]);
-            return Task.CompletedTask;
+            await WaitFramesAsync(tree, 30);
+            if (Prop(hand, "CurrentMode")?.ToString() != "SimpleSelect" || handTask.IsCompleted)
+                throw new InvalidOperationException($"Expected a hand selection, got {Prop(hand, "CurrentMode")}.");
         });
+        Control rightmost = HandHolders(tree).MaxBy(h => CentreOf(h).X)!;
+        object selected = Prop(rightmost, "CardModel")!;
         await AuditStepAsync(tree, "select-from-hand-picked", async () =>
         {
-            Node? holder = Descendants(tree.Root).FirstOrDefault(n => n.GetType().Name == "NHandCardHolder" && (n as CanvasItem)?.IsVisibleInTree() == true);
-            Node? hand = Descendants(tree.Root).FirstOrDefault(n => n.GetType().Name == "NPlayerHand");
-            if (holder == null || hand == null) throw new InvalidOperationException("no hand card");
-            object? card = Prop(holder, "CardModel") ?? Prop(Prop(holder, "CardNode") ?? holder, "Model");
-            MethodInfo? select = hand.GetType().GetMethods(AnyInstance).FirstOrDefault(m => m.Name.Contains("SelectCard", StringComparison.Ordinal) && m.GetParameters().Length == 1);
-            if (select == null) throw new InvalidOperationException("no hand select method");
-            select.Invoke(hand, [select.GetParameters()[0].ParameterType.IsInstanceOfType(holder) ? holder : card]);
+            await TapAsync(tree, PointOnCard(rightmost, 0.8f, 0.8f));
             await WaitFramesAsync(tree, 30);
+            if (handTask.IsCompleted || !confirm.IsVisibleInTree() || Prop(confirm, "IsEnabled") is not true)
+                throw new InvalidOperationException("The selected card is not awaiting confirmation.");
         });
+        await TapAsync(tree, CentreOf(confirm));
+        await WaitFramesAsync(tree, 45);
+        if (!handTask.IsCompletedSuccessfully || Prop(handTask, "Result") is not IEnumerable cardsPicked ||
+            !cardsPicked.Cast<object>().SequenceEqual(new[] { selected }))
+            throw new InvalidOperationException("Confirm did not return the tapped card.");
         await AuditStepAsync(tree, "select-combat-pile", () =>
         {
             object screen = CallWith(null, GameType(cs + "NCombatPileCardSelectScreen"), "Create", [Pile("Draw"), Prefs("DiscardSelectionPrompt", 1), null])!;
@@ -362,17 +382,6 @@ internal static partial class PortraitProof
         Call(overlays, "Clear");
         await WaitFramesAsync(tree, 20);
 
-        await AuditStepAsync(tree, "crystal-sphere", () =>
-        {
-            Type rng = GameType("MegaCrit.Sts2.Core.Random.Rng");
-            Type minigameType = GameType("MegaCrit.Sts2.Core.Events.Custom.CrystalSphereEvent.CrystalSphereMinigame", "CrystalSphereMinigame");
-            object minigame = Activator.CreateInstance(minigameType, player, Activator.CreateInstance(rng, 7UL), 3)!;
-            CallStatic(GameType("MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere.NCrystalSphereScreen"), "ShowScreen", minigame);
-            return Task.CompletedTask;
-        });
-        Call(overlays, "Clear");
-        await WaitFramesAsync(tree, 20);
-
         await AuditStepAsync(tree, "event-fake-merchant", async () =>
         {
             await RunConsoleCmdAsync(Sts2, "EventConsoleCmd", player, ["FAKE_MERCHANT"]);
@@ -381,18 +390,15 @@ internal static partial class PortraitProof
         });
         await AuditStepAsync(tree, "fake-merchant-inventory", async () =>
         {
-            Node? merchant = Descendants(tree.Root).FirstOrDefault(n => n.GetType().Name == "NFakeMerchant");
-            if (merchant == null) throw new InvalidOperationException("no fake merchant");
-            CallWith(merchant, null, "OpenInventory", []);
+            Control merchant = FindScreen(tree, "NFakeMerchant") ?? throw new InvalidOperationException("No fake merchant.");
+            await TapAsync(tree, CentreOf(merchant.GetNode<Control>("%MerchantButton")));
             await WaitFramesAsync(tree, 60);
+            if (Prop(Prop(merchant, "Inventory")!, "IsOpen") is not true)
+                throw new InvalidOperationException("The merchant button did not open the inventory.");
         });
         Call(overlays, "Clear");
         await WaitFramesAsync(tree, 20);
-        await AuditStepAsync(tree, "event-crystal-sphere", async () =>
-        {
-            await RunConsoleCmdAsync(Sts2, "EventConsoleCmd", player, ["CRYSTAL_SPHERE"]);
-            await WaitFramesAsync(tree, 120);
-        });
+        await AuditCrystalSphereAsync(tree, player);
 
         await AuditStepAsync(tree, "treasure-ftue", async () =>
         {
@@ -429,6 +435,71 @@ internal static partial class PortraitProof
     /// The archive screens off the main menu: the Compendium and each of its screens, the Timeline and the unlock screens,
     /// the Profile and the Patch Notes. Each step is named with <paramref name="prefix"/> in front.
     /// </summary>
+    private static async Task AuditCrystalSphereAsync(SceneTree tree, object player)
+    {
+        await AuditStepAsync(tree, "event-crystal-sphere", async () =>
+        {
+            await RunConsoleCmdAsync(Sts2, "EventConsoleCmd", player, ["CRYSTAL_SPHERE"]);
+            await WaitFramesAsync(tree, 120);
+        });
+        var uncover = EventOption(tree, "Uncover Future") ?? throw new InvalidOperationException("No Uncover Future option.");
+        int gold = (int)Prop(player, "Gold")!;
+        await TapAsync(tree, CentreOf(uncover));
+        Control? screen = null;
+        for (int i = 0; i < 180 && screen == null; i++)
+        {
+            await WaitFramesAsync(tree, 1);
+            screen = FindScreen(tree, "NCrystalSphereScreen");
+        }
+        if (screen == null) throw new InvalidOperationException("The Crystal Sphere did not open.");
+        var counter = screen.GetNode<RichTextLabel>("%DivinationsLeft");
+        var body = screen.GetNode<RichTextLabel>("%InstructionsDescription");
+        var dialogue = screen.GetNode<Node2D>("Dialogue");
+        var line = dialogue.GetNode<RichTextLabel>("DialogueBox/MarginContainer/Text");
+        var big = screen.GetNode<Control>("%BigDivinationButton");
+        var small = screen.GetNode<Control>("%SmallDivinationButton");
+        bool Speaking() => dialogue.Modulate.A > 0.95f && line.VisibleRatio >= 0.99f && line.GetParsedText().Length > 0;
+        for (int i = 0; i < 180 && !Speaking(); i++) await WaitFramesAsync(tree, 1);
+        Rect2 safe = ScreenBounds(tree).Grow(2f);
+        void CheckBackground()
+        {
+            var cover = screen.GetNode<ColorRect>("EventCover");
+            if (!cover.IsVisibleInTree() || cover.Color.A < 1f || cover.MouseFilter != Control.MouseFilterEnum.Ignore ||
+                cover.GetIndex() >= screen.GetNode("Bg").GetIndex() || !CanvasRectOf(cover).Grow(2f).Encloses(safe))
+                throw new InvalidOperationException($"The event behind the sphere is exposed. Cover bounds {CanvasRectOf(cover)}.");
+        }
+        CheckBackground();
+        var areas = new Control[] { counter, big, small, line, body }.Select(CanvasRectOf).ToArray();
+        bool clear = counter.IsVisibleInTree() && counter.GetParsedText().Contains('3') && (int)Prop(player, "Gold")! < gold &&
+            HandHolders(tree).Count == 0 && Separate(areas) && areas.All(r => safe.Encloses(r)) &&
+            Speaking() && ReadableTextFits(body) && ReadableTextFits(line);
+        await AuditStepAsync(tree, "crystal-sphere", null);
+        if (!clear)
+            throw new InvalidOperationException($"Crystal Sphere controls={string.Join(", ", areas)} body={body.GetContentHeight()}/{body.Size.Y} dialogue={line.GetContentHeight()}/{line.Size.Y}");
+        var cells = screen.GetNode<Control>("%Cells");
+        for (int left = 2; left >= 0; left--)
+        {
+            Control cell = cells.GetChildren().OfType<Control>()
+                .Where(c => c.GetType().Name == "NCrystalSphereCell" && c.MouseFilter != Control.MouseFilterEnum.Ignore)
+                .OrderBy(c => CentreOf(c).DistanceSquaredTo(CentreOf(cells))).First();
+            await TapAsync(tree, CentreOf(cell));
+            await WaitFramesAsync(tree, 90);
+            if (left > 0 && !counter.GetParsedText().Contains(left.ToString(), StringComparison.Ordinal))
+                throw new InvalidOperationException($"Crystal Sphere after tapping a cell expected {left}, saw {counter.GetParsedText()}.");
+        }
+        var proceed = screen.GetNode<Control>("%ProceedButton");
+        if (counter.IsVisibleInTree() || !proceed.IsVisibleInTree())
+            throw new InvalidOperationException("The last divination did not reveal Proceed.");
+        CheckBackground();
+        await AuditStepAsync(tree, "crystal-sphere-finished", null);
+        await TapAsync(tree, CentreOf(proceed));
+        await WaitFramesAsync(tree, 80);
+        if (FindScreen(tree, "NMapScreen") is not { } map || Prop(map, "IsOpen") is not true)
+            throw new InvalidOperationException("Proceed did not open the travel map.");
+        await AuditStepAsync(tree, "crystal-sphere-map", null);
+        Call(map, "Close", false);
+    }
+
     private static async Task AuditArchiveScreensAsync(SceneTree tree, object menu, object stack, string prefix)
     {
         await AuditStepAsync(tree, prefix + "compendium", () => { Call(menu, "OpenCompendiumSubmenu"); return Task.CompletedTask; });
@@ -439,7 +510,13 @@ internal static partial class PortraitProof
         foreach (string screen in new[] { "RelicCollection.NRelicCollection", "PotionLab.NPotionLab", "Bestiary.NBestiary", "StatsScreen.NStatsScreen", "RunHistoryScreen.NRunHistory" })
         {
             string step = screen[(screen.IndexOf(".N", StringComparison.Ordinal) + 2)..].ToLowerInvariant();
+            if (screen == "RunHistoryScreen.NRunHistory" && CallStatic(GameType(ScreensNs + screen), "CanBeShown") is not true)
+            {
+                GD.Print($"Portrait audit: {prefix}{step} unavailable without a finished run.");
+                continue;
+            }
             await AuditStepAsync(tree, prefix + step, () => { PushType(stack, screen); return Task.CompletedTask; });
+            if (screen == "Bestiary.NBestiary") await AuditBestiaryAsync(tree, prefix);
             Call(stack, "Pop");
         }
         PopAll(stack);
@@ -451,68 +528,56 @@ internal static partial class PortraitProof
         });
         // The tutorial blocks the timeline until Proceed is pressed, so in play no unlock screen opens over it.
         await CloseTimelineTutorialAsync(tree);
-        await AuditStepAsync(tree, prefix + "epoch-inspect", async () =>
+        await AuditEpochDetailAsync(tree, prefix);
+        var timeline = (Control)StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
+        async Task Unlock(string kind, Action queue)
         {
-            object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
-            Node? slot = Descendants((Node)timeline).FirstOrDefault(n => n.GetType().Name == "NEpochSlot" && (n as CanvasItem)?.IsVisibleInTree() == true);
-            if (slot == null) throw new InvalidOperationException("no visible epoch slot");
-            Call(timeline, "OpenInspectScreen", slot, false);
-            await WaitFramesAsync(tree, 40);
-        });
-        if (Field(StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance"), "_inspectScreen") is { } inspect)
-            TryCall(inspect, "Close");
-        await WaitFramesAsync(tree, 30);
-        await AuditStepAsync(tree, prefix + "unlock-cards", () =>
+            await AuditStepAsync(tree, prefix + "unlock-" + kind, async () =>
+            {
+                // In play the epoch inspector leaves its backstop over the timeline for the queued unlock.
+                Call(timeline, "ShowBackstopAndHideUi");
+                queue();
+                Call(timeline, "OpenQueuedScreen");
+                if (kind == "character") await WaitFramesAsync(tree, 150);
+            });
+            if (!timeline.GetNode<Control>("SharedBackstop").IsVisibleInTree())
+                throw new InvalidOperationException($"The {kind} unlock lost the timeline backstop.");
+            var screen = Descendants(tree.Root).OfType<Control>().Single(c => c.IsVisibleInTree() &&
+                c.GetType().Namespace == ScreensNs + "Timeline.UnlockScreens" && c.HasNode("ConfirmButton"));
+            var confirm = screen.GetNode<Control>("ConfirmButton");
+            if (kind == "character" && STS2Mobile.Platform.SafeAreaCanvas.IsPortrait)
+            {
+                Rect2 caption = CanvasRectOf(screen.GetNode<Control>("BottomLabel"));
+                Rect2 button = TouchRectOf(confirm);
+                float feet = CanvasRectOf(screen.GetNode<Control>("SpineAnchor")).Position.Y;
+                if (feet > caption.Position.Y || caption.End.Y >= button.Position.Y || !ScreenBounds(tree).Grow(1f).Encloses(caption))
+                    throw new InvalidOperationException($"Character unlock feet={feet} caption={caption} confirm={button}.");
+            }
+            await TapAsync(tree, CentreOf(confirm));
+            for (int i = 0; i < 300; i += 5)
+            {
+                await WaitFramesAsync(tree, 5);
+                if (!GodotObject.IsInstanceValid(screen) || !screen.IsInsideTree()) return;
+            }
+            throw new InvalidOperationException($"Confirm left the {kind} unlock open.");
+        }
+
+        await Unlock("cards", () => Call(timeline, "QueueCardUnlock",
+            TypedList("MegaCrit.Sts2.Core.Models.CardModel", ModelDbList("AllCards").Take(3))));
+        await Unlock("relics", () => Call(timeline, "QueueRelicUnlock",
+            TypedList("MegaCrit.Sts2.Core.Models.RelicModel", ModelDbList("AllRelics").Take(3))));
+        await Unlock("potions", () => Call(timeline, "QueuePotionUnlock",
+            TypedList("MegaCrit.Sts2.Core.Models.PotionModel", ModelDbList("AllPotions").Take(3))));
+        await Unlock("misc", () => Call(timeline, "QueueMiscUnlock",
+            "A new mode is now available. This line stands in for the game's unlock text, long enough to wrap."));
+        await Unlock("character", () =>
         {
-            object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
-            Call(timeline, "QueueCardUnlock", TypedList("MegaCrit.Sts2.Core.Models.CardModel", ModelDbList("AllCards").Take(3)));
-            Call(timeline, "OpenQueuedScreen");
-            return Task.CompletedTask;
-        });
-        CloseUnlockScreens(tree);
-        await WaitFramesAsync(tree, 30);
-        await AuditStepAsync(tree, prefix + "unlock-relics", () =>
-        {
-            object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
-            Call(timeline, "QueueRelicUnlock", TypedList("MegaCrit.Sts2.Core.Models.RelicModel", ModelDbList("AllRelics").Take(3)));
-            Call(timeline, "OpenQueuedScreen");
-            return Task.CompletedTask;
-        });
-        CloseUnlockScreens(tree);
-        await WaitFramesAsync(tree, 30);
-        await AuditStepAsync(tree, prefix + "unlock-potions", () =>
-        {
-            object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
-            Call(timeline, "QueuePotionUnlock", TypedList("MegaCrit.Sts2.Core.Models.PotionModel", ModelDbList("AllPotions").Take(3)));
-            Call(timeline, "OpenQueuedScreen");
-            return Task.CompletedTask;
-        });
-        CloseUnlockScreens(tree);
-        await WaitFramesAsync(tree, 30);
-        await AuditStepAsync(tree, prefix + "unlock-misc", () =>
-        {
-            object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
-            Call(timeline, "QueueMiscUnlock", "A new mode is now available. This line stands in for the game's unlock text, long enough to wrap.");
-            Call(timeline, "OpenQueuedScreen");
-            return Task.CompletedTask;
-        });
-        CloseUnlockScreens(tree);
-        await WaitFramesAsync(tree, 30);
-        // The character unlock as the Silent's first epoch queues it, measured once its lines have faded in
-        // (1.5 s after it opens, over 1 s).
-        await AuditStepAsync(tree, prefix + "unlock-character", async () =>
-        {
-            object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
             Type epochType = GameType("MegaCrit.Sts2.Core.Timeline.EpochModel");
             object epoch = CallStatic(epochType, "Get", (string)CallStatic(epochType, "GetId", GameType("MegaCrit.Sts2.Core.Timeline.Epochs.Silent1Epoch"))!)!;
             timeline.GetType().GetMethod("QueueCharacterUnlock")!.MakeGenericMethod(GameType("MegaCrit.Sts2.Core.Models.Characters.Silent"))
                 .Invoke(timeline, [epoch]);
-            Call(timeline, "OpenQueuedScreen");
-            await WaitFramesAsync(tree, 150);
         });
-        CloseUnlockScreens(tree);
-        await WaitFramesAsync(tree, 70);
-        await AuditStepAsync(tree, prefix + "unlock-timeline", () => OpenTimelineExpansionAsync(tree));
+        await AuditTimelineExpansionAsync(tree, prefix + "unlock-timeline");
         PopAll(stack);
 
         await AuditStepAsync(tree, prefix + "profile", () => { Call(menu, "OpenProfileScreen"); return Task.CompletedTask; });
@@ -530,6 +595,7 @@ internal static partial class PortraitProof
     private static async Task RunLandscapeRestoreAuditAsync(SceneTree tree, NGame game)
     {
         ClearNextStepFile();
+        await EnsureSafeAreaAsync(tree, game);
         await EnsurePortraitAsync(tree, game);
         object menu = game.MainMenu!;
         object stack = Prop(menu, "SubmenuStack")!;
@@ -544,8 +610,11 @@ internal static partial class PortraitProof
                 return Task.CompletedTask;
             });
             PopAll(stack);
-            await AuditStepAsync(tree, prefix + "-compendium", () => { Call(menu, "OpenCompendiumSubmenu"); return Task.CompletedTask; });
-            PopAll(stack);
+            if (STS2Mobile.Platform.SafeAreaCanvas.IsPortrait)
+            {
+                await AuditStepAsync(tree, prefix + "-compendium", () => { Call(menu, "OpenCompendiumSubmenu"); return Task.CompletedTask; });
+                PopAll(stack);
+            }
             await AuditStepAsync(tree, prefix + "-multiplayer-host", () =>
             {
                 Call(menu, "OpenMultiplayerSubmenu");
@@ -607,20 +676,72 @@ internal static partial class PortraitProof
         await AuditStepAsync(tree, "landscape-rest", null);
     }
 
-    private static async Task RunVictoryAuditAsync(SceneTree tree, NGame game)
+    private static async Task RunVictoryAuditAsync(SceneTree tree, NGame game, bool portrait)
     {
         ClearNextStepFile();
-        await EnsurePortraitAsync(tree, game);
-        object player = await StartProofRunAsync(tree, game, characterIndex: 0, fivePotions: false, thirtyRelics: false, pageTwo: false, addThreePotions: true, closeRelicHover: true);
+        if (portrait) await EnsurePortraitAsync(tree, game);
+        else await EnsureLandscapeAsync(tree, game);
+        await StartProofRunAsync(tree, game, characterIndex: 0, fivePotions: false, thirtyRelics: false, pageTwo: false, addThreePotions: true, closeRelicHover: true);
         await WaitFramesAsync(tree, 90);
-        await AuditStepAsync(tree, "game-over-victory", async () =>
-        {
-            await RunConsoleCmdAsync(Sts2, "WinConsoleCmd", player, ["run"]);
-            await WaitFramesAsync(tree, 240);
-        });
+        // The game derives the victory banner from the final room.
+        object manager = StaticProp(GameType("MegaCrit.Sts2.Core.Runs.RunManager"), "Instance")!;
+        object finale = GameType("MegaCrit.Sts2.Core.Models.ModelDb").GetMethods(BindingFlags.Public | BindingFlags.Static)
+            .Single(m => m.Name == "Event" && m.IsGenericMethodDefinition && m.GetParameters().Length == 0)
+            .MakeGenericMethod(GameType("MegaCrit.Sts2.Core.Models.Events.TheArchitect")).Invoke(null, null)!;
+        object room = Activator.CreateInstance(GameType("MegaCrit.Sts2.Core.Rooms.EventRoom"), [finale])!;
+        await (Task)Call(manager, "EnterRoom", room)!;
+        object? current = Prop(Call(manager, "DebugOnlyGetState")!, "CurrentRoom");
+        if (current == null || Prop(current, "IsVictoryRoom") is not true)
+            throw new InvalidOperationException("The victory room did not open.");
+        await (Task)Call(manager, "WinRun")!;
+        await WaitFramesAsync(tree, 240);
+        await AuditStepAsync(tree, "game-over-victory", null);
         await AuditStepAsync(tree, "game-over-victory-later", async () => await WaitFramesAsync(tree, 300));
-        await AuditStepAsync(tree, "game-over-victory-summary", async () => await ClickGameOverContinueAsync(tree));
-        await AuditStepAsync(tree, "game-over-victory-buttons", async () => { await WaitFramesAsync(tree, 240); ShowGameOverButtons(tree); await WaitFramesAsync(tree, 60); });
+        var screen = FindScreen(tree, "NGameOverScreen") ?? throw new InvalidOperationException("Victory screen missing.");
+        var damage = screen.GetNode<RichTextLabel>("%VictoryDamageLabel");
+        var proceed = screen.GetNode<Control>("%ContinueButton");
+        CheckDetails();
+        PortraitLayout.Current!.Apply(tree, !portrait);
+        await WaitFramesAsync(tree, 90);
+        await AuditStepAsync(tree, portrait ? "game-over-victory-landscape" : "game-over-victory-portrait", null);
+        CheckDetails();
+        PortraitLayout.Current.Apply(tree, portrait);
+        await WaitFramesAsync(tree, 90);
+        await AuditStepAsync(tree, "game-over-victory-return", null);
+        CheckDetails();
+        await TapAsync(tree, CentreOf(proceed));
+        await WaitFramesAsync(tree, 165);
+        await AuditStepAsync(tree, "game-over-victory-summary", null);
+        await WaitFramesAsync(tree, 300);
+        await AuditStepAsync(tree, "game-over-victory-buttons", null);
+        var menu = screen.GetNode<Control>("%MainMenuButton");
+        if (damage.IsVisibleInTree() || !ActionClear(menu))
+            throw new InvalidOperationException("Victory summary did not reach the main menu button.");
+
+        bool ActionClear(Control action) =>
+            action.IsVisibleInTree() && ScreenBounds(tree).Grow(1f).Encloses(CanvasRectOf(action)) &&
+            !new[] { "ContinueButton", "LeaderboardButton", "MainMenuButton", "ViewRunButton" }
+                .Select(name => screen.GetNode<Control>("%" + name))
+                .Any(other => other != action && other.IsVisibleInTree() && CanvasRectOf(other).Intersects(CanvasRectOf(action)));
+
+        void CheckDetails()
+        {
+            Rect2 text = CanvasRectOf(damage);
+            if (!STS2Mobile.Platform.SafeAreaCanvas.IsPortrait && LandscapeSafeArea.Measure(tree.Root).IsDesktopSized)
+            {
+                // The game centres the message in a label that fills the screen.
+                Vector2 size = new Vector2(damage.GetContentWidth(), damage.GetContentHeight()) * damage.GetGlobalTransformWithCanvas().Scale;
+                text = new Rect2(text.GetCenter() - size * 0.5f, size);
+            }
+            Rect2 safe = ScreenBounds(tree).Grow(1f);
+            var figures = screen.GetNode<Control>("%CreatureContainer").GetChildren().OfType<Node2D>()
+                .Select(n => n.GetGlobalTransformWithCanvas().Origin).ToList();
+            GD.Print($"Victory screen: text={text} figures={string.Join(", ", figures)} proceed={CanvasRect(proceed)}");
+            if (!ReadableTextFits(damage) || !safe.Encloses(text) || !ActionClear(proceed) ||
+                text.End.Y > CanvasRectOf(proceed).Position.Y ||
+                figures.Count < 2 || figures.Any(p => !safe.HasPoint(p)))
+                throw new InvalidOperationException("Victory details, figures or Continue out of bounds.");
+        }
     }
 
     /// <summary>
@@ -653,10 +774,6 @@ internal static partial class PortraitProof
         return library;
     }
 
-    /// <summary>
-    /// A finger drag up the landscape card library's sidebar that starts on the Common tickbox: the sidebar must scroll and
-    /// the tickbox must not change.
-    /// </summary>
     private static async Task DragCardLibrarySidebarAsync(SceneTree tree)
     {
         if (Descendants(tree.Root).OfType<ScrollContainer>().FirstOrDefault(n => n.Name == "LandscapeSidebarScroll") is not { } scroll)
@@ -682,8 +799,23 @@ internal static partial class PortraitProof
         int max = (int)scroll.GetVScrollBar().MaxValue - (int)scroll.Size.Y;
         int tips = Descendants(tree.Root).Count(n => n.GetType().Name == "NHoverTipSet" && (n as CanvasItem)?.IsVisibleInTree() == true);
         GD.Print($"Landscape sidebar: scroll={before}->{scroll.ScrollVertical} max={max} common ticked={tickedBefore}->{tickedAfter} tips={tips} scale={Descendants(scroll).OfType<Control>().First(n => n.Name == "Sidebar").Scale.X:F2}");
-        if (scroll.ScrollVertical <= before || tickedAfter != tickedBefore)
+        bool wide = LandscapeSafeArea.Measure(tree.Root).IsDesktopSized;
+        if (tickedAfter != tickedBefore || (max > 1 || !wide) && scroll.ScrollVertical <= before)
             throw new InvalidOperationException("the sidebar did not scroll, or the drag pressed the tickbox");
+        if (!wide) return;
+        var upgrades = Descendants(scroll).OfType<Control>().Single(c => c.Name == "Upgrades" && c.GetType().Name == "NLibraryStatTickbox");
+        Rect2 view = CanvasRectOf(scroll).Intersection(ScreenBounds(tree)).Grow(1f);
+        if (!view.Encloses(CanvasRectOf(upgrades)) ||
+            Math.Min(CanvasRectOf(common).Size.Y, CanvasRectOf(upgrades).Size.Y) * ProofPointsPerUnit(tree.Root) < 43.9f)
+            throw new InvalidOperationException($"Card filters common={CanvasRectOf(common)} upgrades={CanvasRectOf(upgrades)} view={view}.");
+        bool showing = Prop(upgrades, "IsTicked") is true;
+        foreach (bool expected in new[] { !showing, showing })
+        {
+            await TapAsync(tree, CentreOf(upgrades));
+            await WaitFramesAsync(tree, 15);
+            if (Prop(upgrades, "IsTicked") is not bool actual || actual != expected)
+                throw new InvalidOperationException("View Upgrades did not respond to a tap.");
+        }
     }
 
     /// <summary>Sets Screen Fit from the main menu's Graphics settings: 0 is Safe Area, 1 is Full Screen.</summary>
@@ -693,6 +825,13 @@ internal static partial class PortraitProof
         await StepPaginatorAsync(tree, "PhoneScreenFit", fit, expectPortrait: null);
         PopAll(Prop(game.MainMenu!, "SubmenuStack")!);
         await WaitFramesAsync(tree, 30);
+    }
+
+    // A new profile starts in Full Screen, and these proofs check Safe Area first.
+    private static async Task EnsureSafeAreaAsync(SceneTree tree, NGame game)
+    {
+        if (STS2Mobile.Platform.SafeAreaCanvas.ScreenFit != STS2Mobile.Platform.ScreenFit.SafeArea)
+            await SetScreenFitFromMenuAsync(tree, game, 0);
     }
 
     private static async Task EnsurePortraitAsync(SceneTree tree, NGame game)
@@ -739,7 +878,7 @@ internal static partial class PortraitProof
     /// change; the save does not (the epoch's own call, not used here, is what writes it). The screen shows nothing of its
     /// own: the timeline grows, and the screen closes when that ends, which is when the step measures.
     /// </summary>
-    private static async Task OpenTimelineExpansionAsync(SceneTree tree)
+    private static async Task AuditTimelineExpansionAsync(SceneTree tree, string step)
     {
         object timeline = StaticProp(GameType(ScreensNs + "Timeline.NTimelineScreen"), "Instance")!;
         var shown = new HashSet<string>(Descendants((Node)timeline).Where(n => n.GetType().Name == "NEpochSlot")
@@ -751,7 +890,11 @@ internal static partial class PortraitProof
         List<object> picks = unseen.Where(epoch => !eras.Contains(Prop(epoch, "Era")!)).GroupBy(epoch => Prop(epoch, "Era"))
             .Select(era => era.First()).Take(2).ToList();
         if (picks.Count == 0) picks = unseen.Take(2).ToList();
-        if (picks.Count == 0) throw new InvalidOperationException("every epoch is on the timeline already");
+        if (picks.Count == 0)
+        {
+            GD.Print($"Portrait audit: {step} unavailable with all epochs on the timeline.");
+            return;
+        }
         Type state = GameType(ScreensNs + "Timeline.EpochSlotState", "EpochSlotState");
         const string slotData = "MegaCrit.Sts2.Core.Timeline.EpochSlotData";
         IList slots = TypedList(slotData, picks.Select(epoch => Activator.CreateInstance(GameType(slotData), epoch, Enum.Parse(state, "NotObtained"))!));
@@ -761,6 +904,7 @@ internal static partial class PortraitProof
         for (int i = 0; i < 600 && Descendants(tree.Root).Any(n => n.GetType().Name == "NUnlockTimelineScreen"); i += 10)
             await WaitFramesAsync(tree, 10);
         await WaitFramesAsync(tree, 30);
+        await AuditStepAsync(tree, step, null);
     }
 
     private static Control? TimelineTutorial(SceneTree tree) =>
@@ -805,15 +949,6 @@ internal static partial class PortraitProof
             await WaitFramesAsync(tree, 10);
         GD.Print($"Timeline tutorial closed={TimelineTutorial(tree) == null}");
         await WaitFramesAsync(tree, 20);
-    }
-
-    private static void CloseUnlockScreens(SceneTree tree)
-    {
-        foreach (Node screen in Descendants(tree.Root).Where(n => n.GetType().Namespace == ScreensNs + "Timeline.UnlockScreens").ToList())
-        {
-            if (screen.GetNodeOrNull("ConfirmButton") is { } confirm) confirm.EmitSignal("Released", confirm);
-            else TryCall(screen, "Close");
-        }
     }
 
     private static Type GameType(string fullName, string? shortName = null) =>

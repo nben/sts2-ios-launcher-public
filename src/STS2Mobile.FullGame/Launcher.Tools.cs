@@ -31,6 +31,10 @@ public partial class Launcher
         {
             if (!AppAbout.RequestStorePage()) GD.Print("The Steam Store page could not be offered.");
         };
+        _view.ReleasesPageRequested += () =>
+        {
+            if (!AppAbout.RequestReleasesPage()) GD.Print("The releases page could not be offered.");
+        };
     }
 
     /// <summary>A game prepared without the patch that applies Unlock all would never apply it, so it is not offered.</summary>

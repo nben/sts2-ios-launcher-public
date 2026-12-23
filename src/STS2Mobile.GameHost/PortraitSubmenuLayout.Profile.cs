@@ -15,16 +15,25 @@ internal static partial class PortraitSubmenuLayout
 
     private const float ProfileButtonWidth = 440f;
     private const float ProfileButtonHeight = 560f;
-    private const float ProfileDeleteSize = 80f;
+    private const float ProfileDeleteSize = 110f;
     private const float ProfileDeleteGap = 12f;
     private const float ProfileColumnGap = 16f;
     private const float ProfileRowGap = 24f;
+
+    internal static void LayoutProfileShortcut(Control button)
+    {
+        button.CustomMinimumSize = new Vector2(250f, PortraitBands.MinTarget);
+        SetKept(button.FindChild("Title", recursive: true, owned: false), "theme_override_font_sizes/font_size", 36);
+        if (button.FindChild("Description", recursive: true, owned: false) is not Label hint) return;
+        if (hint.Text == "Click to edit") hint.Text = "Tap to edit";
+        SetKept(hint, "theme_override_font_sizes/font_size", 32);
+    }
 
     /// <summary>
     /// The profiles: two buttons side by side with the third centred under them, each with its delete button under it as on
     /// the desktop, below the line asking to choose one and above the back button. The buttons stand in a row container on
     /// a desktop, which cannot be made two rows, so they move to the screen itself while in portrait
-    /// (<see cref="MoveKept"/>). A button keeps its full width and close to its height (540 of 560 on the 11 Pro),
+    /// (<see cref="MoveKept"/>). A button keeps its full width and close to its height (540 of 560 on an iPhone 11 Pro (375 x 812 points)),
     /// so its panel art, drawn at its own aspect, holds the profile icon and title; one column of three would leave each 420
     /// tall, its art 305 wide inside the 440 button with the icon sticking out on the left.
     /// </summary>

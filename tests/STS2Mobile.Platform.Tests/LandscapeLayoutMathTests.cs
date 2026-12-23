@@ -42,6 +42,16 @@ public sealed class LandscapeLayoutMathTests
         Assert.InRange(full.Bottom, 1010f, 1022f);
     }
 
+    [Theory]
+    [InlineData(238, 1920)]
+    [InlineData(0, 1682)]
+    public void FullScreenKeepsTheClearEdgeOppositeASingleCameraInset(float left, float right)
+    {
+        var safe = LandscapeLayoutMath.ComputeSafeBounds(1920, 1320, left, 0, right, 1224, 84.0 / 678, ScreenFit.FullScreen);
+        Assert.Equal(left, safe.Left);
+        Assert.Equal(right, safe.Right);
+    }
+
     [Fact]
     public void SafeBounds_CorrectsUnrotatedPortraitInsetsInLandscape()
     {
@@ -91,6 +101,50 @@ public sealed class LandscapeLayoutMathTests
         return LandscapeLayoutMath.ComputeHandCardSlot(
             count, index, focused, playable: true, handDisabled: false, tucked,
             safe, hud.HandLeft, hud.HandRight, hud.HandBottomY);
+    }
+
+    [Theory]
+    [InlineData(false, false, 5)]
+    [InlineData(false, true, 8)]
+    [InlineData(true, true, 5)]
+    [InlineData(true, false, 10)]
+    public void RestingFanUsesTheAvailableCentreAndClearsTheEndTurnTarget(bool fullScreen, bool stars, int count)
+    {
+        var safe = fullScreen ? Iphone11ProFullScreen() : Iphone11ProSafeArea();
+        var hud = LandscapeLayoutMath.ComputeCombatHud(safe, stars);
+        var cards = Enumerable.Range(0, count).Select(i => Drawn(safe, LandscapeLayoutMath.ComputeHandCardSlot(
+            count, i, -1, true, false, true, safe, hud.HandLeft, hud.HandRight, hud.HandBottomY))).ToArray();
+        Assert.True(cards[0].CenterX - cards[0].HalfW >= hud.HandLeft - 0.1f);
+        Assert.True(cards[^1].CenterX + cards[^1].HalfW < hud.EndTurnTarget.X);
+        Assert.True(hud.EndTurnTarget.Height >= safe.TouchTarget);
+        Assert.True(hud.EndTurnTarget.Width > LandscapeLayoutMath.EndTurnWidth * hud.EndTurnScale);
+        float center = (cards[0].CenterX + cards[^1].CenterX) * 0.5f;
+        float rightSpace = hud.HandRight - cards[^1].CenterX - cards[^1].HalfW;
+        Assert.True(Math.Abs(center - safe.CenterX) < 0.1f || rightSpace < 0.1f);
+        float drop = cards[0].CenterY - cards[count / 2].CenterY;
+        Assert.InRange(drop, count == 5 ? 32f : 40f, 50f);
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(8)]
+    [InlineData(10)]
+    public void ADeepBottomInsetLeavesEveryTuckedCardTouchableBelowTheRaisedCard(int count)
+    {
+        var safe = new LandscapeSafeBounds(0, 0, 1680, 1424, 1680, 1536, ShortEdgePoints: 466f);
+        var raised = Drawn(safe, LandscapeLayoutMath.ComputeReadingCardSlot(count, 0, safe, []));
+        var hud = LandscapeLayoutMath.ComputeCombatHud(safe, hasStarCounter: false);
+        for (int i = 0; i < count; i++)
+        {
+            var slot = LandscapeLayoutMath.ComputeHandCardSlot(count, i, -1, false, false, true,
+                safe, hud.HandLeft, hud.HandRight, hud.HandBottomY);
+            var card = Drawn(safe, slot);
+            float tilt = Math.Abs(slot.AngleDegrees) * MathF.PI / 180f;
+            float lowerCorner = card.CenterY - card.HalfH + slot.Scale * LandscapeLayoutMath.CardWidth * MathF.Sin(tilt);
+            Assert.True(lowerCorner <= safe.Bottom - safe.TouchTarget + 0.01f);
+            Assert.True(card.CenterY + card.HalfH > safe.CanvasHeight);
+            Assert.True(raised.CenterY + raised.HalfH < card.CenterY - card.HalfH);
+        }
     }
 
     [Theory]
@@ -162,12 +216,34 @@ public sealed class LandscapeLayoutMathTests
         float wanted = Drawn(safe, LandscapeLayoutMath.ComputeReadingCardSlot(5, raised.LocalX, safe, [])).CenterX;
         UiRect[] intents = [new(wanted - 20f, 480f, 90f, 80f), new(wanted + 300f, 480f, 90f, 80f)];
 
-        var (centerX, centerY, halfW, halfH) = Drawn(safe, LandscapeLayoutMath.ComputeReadingCardSlot(5, raised.LocalX, safe, intents));
+        var reading = LandscapeLayoutMath.ComputeReadingCardSlot(5, raised.LocalX, safe, intents);
+        var (centerX, centerY, _, halfH) = Drawn(safe, reading);
+        float left = centerX - (LandscapeLayoutMath.CardWidth * 0.5f + PortraitCombatMath.ReadingCardCostBadgeOverhang) * reading.Scale;
+        float right = centerX + LandscapeLayoutMath.CardWidth * 0.5f * reading.Scale;
 
         foreach (UiRect r in intents)
-            Assert.True(centerX + halfW <= r.X || centerX - halfW >= r.X + r.Width || centerY + halfH <= r.Y || centerY - halfH >= r.Y + r.Height,
-                $"Card {centerX - halfW}..{centerX + halfW} covers the intent at {r.X}..{r.X + r.Width}");
+            Assert.True(right <= r.X || left >= r.Right || centerY + halfH <= r.Y || centerY - halfH >= r.Bottom,
+                $"Card {left}..{right} covers the intent at {r.X}..{r.Right}");
         Assert.True(centerX < wanted, "The nearer clear place is to the left of the first intent.");
+    }
+
+    [Theory]
+    [InlineData(375f, 5, 0)]
+    [InlineData(402f, 8, 7)]
+    public void ReadableRulesFitBetweenHealthAndIntent(float points, int count, int tapped)
+    {
+        var safe = Iphone11ProSafeArea() with { ShortEdgePoints = points };
+        var bar = new UiRect(438f, 745f, 264f, 40f);
+        var intent = new UiRect(1240f, 480f, 110f, 84f);
+        var raised = Slot(safe, count, tapped, tapped, true);
+        var card = LandscapeLayoutMath.ComputeReadingCardSlot(count, raised.LocalX, safe, [intent], [bar]);
+        float width = LandscapeLayoutMath.CardWidth * card.Scale;
+        float height = LandscapeLayoutMath.CardHeight * card.Scale;
+        var bounds = new UiRect(safe.CanvasWidth * 0.5f + card.LocalX - width * 0.5f,
+            safe.CanvasHeight + card.LocalY - height * 0.5f, width, height);
+        Assert.True(21f * card.Scale / safe.EffectiveUnitsPerPoint >= 11f);
+        Assert.False(bounds.Intersects(bar));
+        Assert.False(bounds.Intersects(intent));
     }
 
     [Theory]
@@ -225,6 +301,11 @@ public sealed class LandscapeLayoutMathTests
         Assert.True(discardRight <= safe.Right);
         Assert.True(discardBottom <= safe.Bottom);
 
+        float starSize = LandscapeLayoutMath.StarSize * hud.StarScale;
+        Assert.True(hud.StarX >= hud.EnergyX + LandscapeLayoutMath.EnergySize);
+        Assert.True(hud.StarX + starSize < hud.HandLeft);
+        Assert.True(hud.StarY + starSize < hud.DrawShowY + 40f - pileVisHalf);
+
         float endVisHalfW = LandscapeLayoutMath.EndTurnWidth * 0.5f * hud.EndTurnScale;
         float endVisHalfH = LandscapeLayoutMath.EndTurnHeight * 0.5f * hud.EndTurnScale;
         float endRight = hud.EndTurnShowX + 110f + endVisHalfW;
@@ -233,7 +314,7 @@ public sealed class LandscapeLayoutMathTests
 
         Assert.True(endRight <= safe.Right);
         Assert.True(endBottom < discardTop);
-        Assert.True(LandscapeLayoutMath.EndTurnHeight * hud.EndTurnScale >= 120f);
+        Assert.InRange(hud.EndTurnScale, 1.0f, 1.20f);
         Assert.True(hud.HandLeft < hud.HandRight);
 
         // Multiplayer Ping button stays clear of HandRight, Exhaust, EndTurn, relics, and safe right edge.
@@ -346,7 +427,7 @@ public sealed class LandscapeLayoutMathTests
     public void StageClearOfEndTurn_SlidesEnemiesLeftThenLiftsWhatTheSlideCannot(bool fullScreen)
     {
         LandscapeSafeBounds safe = fullScreen ? Iphone11ProFullScreen() : Iphone11ProSafeArea();
-        UiRect endTurn = LandscapeLayoutMath.EndTurnRect(LandscapeLayoutMath.ComputeCombatHud(safe, hasStarCounter: false));
+        UiRect endTurn = LandscapeLayoutMath.ComputeCombatHud(safe, hasStarCounter: false).EndTurnTarget;
         Assert.True(endTurn.Right <= safe.Right && endTurn.Bottom <= safe.Bottom);
 
         static bool Clear(UiRect part, UiRect button, float shift, float lift) =>
@@ -355,21 +436,33 @@ public sealed class LandscapeLayoutMathTests
         // A health bar reaching under End Turn's left edge: the enemies slide left until it clears, with no lift.
         UiRect bar = new(endTurn.X - 60f, endTurn.Y + 10f, 140f, 20f);
         UiRect intent = new(bar.X + 40f, bar.Y - 150f, 60f, 60f);
-        (float shift, float lift) = LandscapeLayoutMath.ComputeStageClearOfEndTurn([bar, intent], endTurn, allyRight: 600f, clearance: 24f, allyGap: 60f);
+        (float shift, float lift) = LandscapeLayoutMath.ComputeStageClearOfEndTurn([bar, intent], endTurn, allyRight: 600f, clearance: 24f, allyGap: 60f, safe.Right);
         Assert.Equal(0f, lift);
         Assert.True(Clear(bar, endTurn, shift, lift));
         Assert.Equal(bar.Right - (endTurn.X - 24f), shift, 0.01f);
 
         // Parts above End Turn, or left of it, move nothing.
         UiRect high = bar with { Y = endTurn.Y - 60f };
-        Assert.Equal((0f, 0f), LandscapeLayoutMath.ComputeStageClearOfEndTurn([high], endTurn, 600f, 24f, 60f));
+        Assert.Equal((0f, 0f), LandscapeLayoutMath.ComputeStageClearOfEndTurn([high], endTurn, 600f, 24f, 60f, safe.Right));
 
         // A formation that already reaches the player slides only as far as the gap allows, and the stage lifts the rest.
         UiRect wideLeft = new(700f, bar.Y, 140f, 20f);
-        (shift, lift) = LandscapeLayoutMath.ComputeStageClearOfEndTurn([wideLeft, bar], endTurn, allyRight: 600f, clearance: 24f, allyGap: 60f);
+        (shift, lift) = LandscapeLayoutMath.ComputeStageClearOfEndTurn([wideLeft, bar], endTurn, 600f, 24f, 60f, safe.Right);
         Assert.Equal(40f, shift, 0.01f);
         Assert.True(lift > 0f);
         Assert.True(Clear(bar, endTurn, shift, lift));
+    }
+
+    [Fact]
+    public void HealthBarsAboveEndTurnStayInsideTheRightEdge()
+    {
+        var endTurn = new UiRect(1370, 1200, 300, 128);
+        var health = new UiRect(1538, 947, 180, 35);
+        var intent = new UiRect(780, 716, 80, 110);
+        var (shift, lift) = LandscapeLayoutMath.ComputeStageClearOfEndTurn([health, intent], endTurn, 600, 28, 60, 1680);
+        Assert.True(health.Right - shift <= 1680 - 28);
+        Assert.True(intent.X - shift >= 660);
+        Assert.Equal(0, lift);
     }
 
     [Theory]
@@ -381,19 +474,47 @@ public sealed class LandscapeLayoutMathTests
         LandscapeTopBarMetrics topBar = LandscapeLayoutMath.ComputeTopBar(safe, potionCount: 5, hasTimer: true);
 
         Assert.True(topBar.LeftOffset >= safe.Left);
-        Assert.True(topBar.ButtonWidth >= LandscapeLayoutMath.MinTarget);
-        Assert.True(topBar.PotionSlotSize >= 90f);
+        Assert.True(topBar.ButtonWidth >= 100f);
+        Assert.True(topBar.PotionSlotSize >= 70f);
+        Assert.True(topBar.RightWidth >= 3f * topBar.ButtonWidth + 8f + 132f);
 
         LandscapeMapLegendMetrics legend = LandscapeLayoutMath.ComputeMapLegend(safe, topBar.BarHeight, 260f, 450f);
         Assert.True(legend.PillX >= safe.Left);
         Assert.True(legend.PillX + legend.PillWidth <= safe.Right);
-        Assert.True(legend.DrawerScale >= 1.4f);
+        Assert.True(legend.DrawerScale >= 1.2f);
         Assert.True(legend.DrawerX + 260f * legend.DrawerScale <= safe.Right);
-        Assert.True(legend.DrawerY + 450f * legend.DrawerScale <= safe.Bottom);
+        float pillCenter = legend.PillY + legend.PillHeight * 0.5f;
+        Assert.True(pillCenter - safe.TouchTarget * 0.5f >= topBar.BarHeight);
+        Assert.True(pillCenter + safe.TouchTarget * 0.5f <= legend.DrawerY);
+        float legendBottom = LandscapeLayoutMath.MapLegendBottom(safe);
+        Assert.True(legendBottom + 12f <= safe.Bottom - 12f - safe.TouchTarget);
+        Assert.True(legend.DrawerY + 450f * legend.DrawerScale <= legendBottom + 0.01f);
 
-        float rowHeight = LandscapeLayoutMath.ComputeMapLegendRowHeight(legend, 450f, 48f, rows: 6, safe.Bottom);
-        Assert.True(rowHeight > 48f && rowHeight * legend.DrawerScale <= LandscapeLayoutMath.MinTarget + 0.01f);
-        Assert.True(legend.DrawerY + (450f + 6f * (rowHeight - 48f)) * legend.DrawerScale <= safe.Bottom - 10f + 0.01f);
+        float rowHeight = LandscapeLayoutMath.ComputeMapLegendRowHeight(legend, 450f, 48f, rows: 6, legendBottom, safe.TouchTarget);
+        Assert.True(rowHeight > 48f && rowHeight * legend.DrawerScale <= safe.TouchTarget + 0.01f);
+        Assert.True(legend.DrawerY + (450f + 6f * (rowHeight - 48f)) * legend.DrawerScale <= legendBottom - 10f + 0.01f);
+    }
+
+    [Fact]
+    public void GameOverTarget_ExtendsUpwardAtTheHomeIndicator()
+    {
+        var pad = LandscapeLayoutMath.ComputeHitPadGrowth(260, 58, 1, 1, 127, 127, 984, false, bottomLimit: 1070);
+        Assert.Equal(127, 58 + pad.Top + pad.Bottom);
+        Assert.Equal(1070, 984 + 58 + pad.Bottom);
+    }
+
+    [Theory]
+    [InlineData(209, 1471, 1070)]
+    [InlineData(0, 1680, 1424)]
+    public void HostModes_CenterProportionallyAboveBackOnNarrowScreens(float left, float right, float bottom)
+    {
+        var safe = new LandscapeSafeBounds(left, 0, right, bottom, 1680, bottom + 84);
+        var row = LandscapeLayoutMath.ComputeModeSubmenuLayout(safe, 5 * 362, 705);
+        Assert.True(row.Scale >= 0.64f);
+        Assert.True(row.VisualLeft >= left + 35.5f);
+        Assert.True(row.VisualRight <= right - 35.5f);
+        Assert.InRange(row.VisualTop, 35.5f, bottom - 131.5f);
+        Assert.InRange(row.VisualBottom, row.VisualTop + 300, bottom - 131.5f);
     }
 
     [Fact]
@@ -476,15 +597,15 @@ public sealed class LandscapeLayoutMathTests
         LandscapeShopMetrics shop = LandscapeLayoutMath.ComputeShopLayout(
             safe, panelWidth: 1747f, contentLeft: 210f, contentRight: 1580f, contentTop: 150f, contentHeight: 660f,
             openY: 80f, topBand: LandscapeLayoutMath.RelicBandBottom);
-        Assert.True(shop.Scale > 1.05f);
+        Assert.True(shop.Scale > 1.0f);
         float shopLeft = safe.CanvasWidth * 0.5f + shop.OffsetLeft + shop.PivotX + (210f - shop.PivotX) * shop.Scale;
-        Assert.True(shopLeft >= safe.Left + LandscapeLayoutMath.ShopDetailColumnWidth(safe.Width) - 1f);
+        Assert.True(shopLeft >= safe.Left + LandscapeLayoutMath.ShopDetailColumnWidth(safe) - 1f);
         Assert.True(shopLeft + 1370f * shop.Scale <= safe.Right);
         Assert.True(shop.BackButtonX >= safe.Left);
         Assert.True(shop.BackButtonY < safe.Bottom);
 
         float rewardsScale = LandscapeLayoutMath.ComputeRewardsScale(safe, 652f, 650f, LandscapeLayoutMath.RelicBandBottom);
-        Assert.True(rewardsScale >= 1.15f);
+        Assert.True(rewardsScale >= 1.10f);
 
         LandscapeGridMetrics deckGrid = LandscapeLayoutMath.ComputeCardGrid(safe, LandscapeLayoutMath.RelicBandBottom, 64f, hasSorting: true);
         Assert.True(deckGrid.Left >= safe.Left + 180f);
@@ -505,11 +626,13 @@ public sealed class LandscapeLayoutMathTests
         Assert.True(pileGrid.Top + pileGrid.VirtualHeight * pileGrid.Scale >= safe.Bottom - 68f);
 
         // Landscape Shop Buy docks inside the reserved left column for both cards and relics/potions/removal.
-        float detailReserve = LandscapeLayoutMath.ShopDetailColumnWidth(safe.Width);
+        float detailReserve = LandscapeLayoutMath.ShopDetailColumnWidth(safe);
+        Assert.True(detailReserve + 1370f < safe.Width);
         LandscapeShopBuyDock cardDock = LandscapeLayoutMath.ComputeShopBuyDock(
             safe.Left, safe.Top, safe.Width, safe.Bottom, buttonWidth: 360f, buttonHeight: LandscapeLayoutMath.MinTarget,
             backTopY: safe.Bottom - 116f, hasCardDetail: true);
         Assert.NotNull(cardDock.DetailRect);
+        Assert.True(cardDock.DetailRect.Value.Width >= 359f * safe.ReadableFontUnits / 22f);
         Assert.True(cardDock.BuyRect.X >= safe.Left);
         Assert.True(cardDock.BuyRect.Right <= safe.Left + detailReserve);
         Assert.True(cardDock.BuyRect.Bottom <= safe.Bottom - 116f - 16f + 0.5f);
@@ -519,6 +642,7 @@ public sealed class LandscapeLayoutMathTests
             safe.Left, safe.Top, safe.Width, safe.Bottom, buttonWidth: 480f, buttonHeight: LandscapeLayoutMath.MinTarget,
             backTopY: safe.Bottom - 116f, hasCardDetail: false);
         Assert.Null(relicDock.DetailRect);
+        Assert.Equal(cardDock.BuyRect.Y, relicDock.BuyRect.Y);
         Assert.True(relicDock.BuyRect.X >= safe.Left);
         Assert.True(relicDock.BuyRect.Right <= safe.Left + detailReserve);
         Assert.True(relicDock.BuyRect.Bottom <= safe.Bottom - 116f - 16f + 0.5f);
@@ -530,7 +654,7 @@ public sealed class LandscapeLayoutMathTests
         Assert.True(settings.PanelLeft >= safe.Left + LandscapeLayoutMath.SettingsSideMargin - 0.5f);
         Assert.True(settings.ScrollbarLeft <= safe.Right);
 
-        // Even on a narrower landscape canvas, Settings and Input panels reserve 188u on the left for BackButton.
+        // A narrower canvas still keeps the side margin, where the Back button sits, clear of the panels.
         var narrow = new LandscapeSafeBounds(0f, 0f, 1600f, 1036f, 1600f, 1080f);
         LandscapeSettingsMetrics narrowSettings = LandscapeLayoutMath.ComputeSettings(narrow, inRun: false);
         Assert.True(narrowSettings.PanelLeft >= narrow.Left + LandscapeLayoutMath.SettingsSideMargin - 0.5f);
@@ -541,7 +665,7 @@ public sealed class LandscapeLayoutMathTests
         Assert.True(inputLeft + inputW * inputScale <= safe.Right - LandscapeLayoutMath.SettingsSideMargin + 0.5f);
 
         float pauseScale = LandscapeLayoutMath.ComputePauseScale(safe, buttonCount: 6);
-        Assert.True(pauseScale >= 1.25f);
+        Assert.True(pauseScale >= 1.10f);
 
         foreach (int count in new[] { 4, 6, 7 })
         {
@@ -553,14 +677,12 @@ public sealed class LandscapeLayoutMathTests
             Assert.True(menu.LogoOffsetX < -100f && menu.LogoOffsetY > 80f);
             Assert.True(menuLeft >= safe.CenterX - 80f && menuRight <= safe.Right - 24f);
             Assert.True(menuTop >= safe.Top + 80f && menuBottom <= safe.Bottom - 20f);
-            Assert.True(menu.RowHeight >= 86f && menu.FontSize >= 40);
-            if (count <= 6) Assert.Equal(LandscapeLayoutMath.MinTarget, menu.RowHeight);
+            Assert.True(menu.RowHeight >= 64f && menu.FontSize >= 32);
         }
 
         LandscapeCharSelectMetrics cs = LandscapeLayoutMath.ComputeCharacterSelectLayout(
             safe, rawCharRowWidth: 680f, rawCharRowHeight: 154f, rawAscensionHeight: 118f, rawInfoHeight: 400f, ascensionVisible: true);
-        Assert.True(cs.CharButtonsScale >= 1.50f);
-        Assert.True(100f * cs.CharButtonsScale >= LandscapeLayoutMath.MinTarget);
+        Assert.InRange(cs.CharButtonsScale, 1.18f, 1.25f);
         Assert.True(680f * cs.CharButtonsScale <= safe.Width - 520f + 0.5f);
         Assert.True(cs.CharRowBottomY <= safe.Bottom - 14f);
 
@@ -583,36 +705,77 @@ public sealed class LandscapeLayoutMathTests
             Assert.True(choose.ButtonRowWidth >= 300f);
         }
 
-        // In-run popups scale to fit safe bounds and reach 44 pt buttons.
         float vPopupScale = LandscapeLayoutMath.ComputeVerticalPopupScale(safe, width: 522f, height: 600f);
         Assert.True(522f * vPopupScale <= safe.Width - 72f + 0.5f);
         Assert.True(600f * vPopupScale <= safe.Height - 48f + 0.5f);
-        Assert.True(vPopupScale >= 1.55f);
+        Assert.InRange(vPopupScale, 1.25f, 1.33f);
 
         float pPopupScale = LandscapeLayoutMath.ComputePotionPopupScale(buttonHeight: 86f, parentScaleY: 1f);
-        Assert.True(86f * pPopupScale >= LandscapeLayoutMath.MinTarget - 0.5f);
+        Assert.InRange(pPopupScale, 1.15f, 1.25f);
         Assert.True(cs.AscensionBottomY <= cs.CharRowTopY - 14f);
         Assert.True(cs.InfoPanelY + 400f * cs.InfoPanelScale <= cs.AscensionTopY - 18f);
         Assert.True(cs.CornerButtonBottomY <= safe.Bottom - 16f);
 
         LandscapeModeSubmenuMetrics fourModes = LandscapeLayoutMath.ComputeModeSubmenuLayout(safe, 4f * 362f, 705f);
-        Assert.True(fourModes.Scale >= 1.20f);
+        Assert.InRange(fourModes.Scale, 1.05f, 1.15f);
         Assert.True(fourModes.VisualLeft >= safe.Left + 219.5f);
         Assert.True(fourModes.VisualRight <= safe.Right - 35.5f);
         Assert.True(fourModes.VisualTop >= safe.Top + 35.5f);
         Assert.True(fourModes.VisualBottom <= safe.Bottom - 35.5f);
 
         LandscapeModeSubmenuMetrics fiveModes = LandscapeLayoutMath.ComputeModeSubmenuLayout(safe, 5f * 362f, 705f);
-        Assert.True(fiveModes.Scale >= 1.0f);
+        Assert.True(fiveModes.Scale >= 0.95f);
         Assert.True(fiveModes.VisualLeft >= safe.Left + 219.5f);
         Assert.True(fiveModes.VisualRight <= safe.Right - 35.5f);
 
         LandscapeRewardsMetrics rewards = LandscapeLayoutMath.ComputeRewardsLayout(
             safe, panelWidth: 526f, panelHeight: 640f, bannerTopOverhang: 28f,
             initialOffsetTop: -304f, initialOffsetBottom: 336f, topBand: LandscapeLayoutMath.RelicBandBottom);
-        Assert.True(rewards.Scale >= 1.15f);
+        Assert.True(rewards.Scale >= 1.10f);
         Assert.True(rewards.BannerTop >= LandscapeLayoutMath.RelicBandBottom + 11.5f);
         Assert.True(rewards.PanelBottom <= safe.Bottom - 11.5f);
+    }
+
+    [Fact]
+    public void PointAwareScaling_TapersFromPhoneBaselineToDesktopAt550Points()
+    {
+        Assert.Equal(1f, LandscapeLayoutMath.PhoneScaleFactorFor(375f), 3);
+        Assert.InRange(LandscapeLayoutMath.PhoneScaleFactorFor(402f), 0.80f, 0.88f);
+        Assert.InRange(LandscapeLayoutMath.PhoneScaleFactorFor(440f), 0.58f, 0.68f);
+        Assert.InRange(LandscapeLayoutMath.PhoneScaleFactorFor(466f), 0.44f, 0.52f);
+        Assert.Equal(0f, LandscapeLayoutMath.PhoneScaleFactorFor(550f), 3);
+        Assert.Equal(0f, LandscapeLayoutMath.PhoneScaleFactorFor(669f), 3);
+
+        LandscapeSafeBounds openDuo = new(0f, 0f, 2000f, 1180f, 2000f, 1180f, ShortEdgePoints: 669f);
+        Assert.True(openDuo.IsDesktopSized);
+        Assert.Equal(0f, LandscapeLayoutMath.ShopDetailColumnWidth(openDuo));
+        Assert.Equal(1.0f, LandscapeLayoutMath.MapPointScaleFor(openDuo), 3);
+        Assert.Equal(1.12f, LandscapeLayoutMath.ReadingCardScaleFor(openDuo), 3);
+    }
+
+    [Fact]
+    public void NarrowShopFitsReadableTipsBesideTheStock()
+    {
+        LandscapeSafeBounds safe = new(0f, 0f, 1680f, 1192f, 1680f, 1260f, ShortEdgePoints: 445.5f);
+        var stock = LandscapeLayoutMath.ComputeShopLayout(safe, 1747f, 210f, 1580f, 150f, 660f, 80f, LandscapeLayoutMath.RelicBandBottom);
+        var dock = LandscapeLayoutMath.ComputeShopBuyDock(safe.Left, safe.Top, safe.Width, safe.Bottom,
+            316f, safe.TouchTarget, safe.Bottom - 116f, hasCardDetail: true);
+        float left = safe.CanvasWidth * 0.5f + stock.OffsetLeft + stock.PivotX + (210f - stock.PivotX) * stock.Scale;
+        var detail = Assert.IsType<UiRect>(dock.DetailRect);
+        Assert.True(detail.Width >= 359f * safe.ReadableFontUnits / 22f);
+        Assert.True(detail.Right <= left);
+        Assert.True(left + 1370f * stock.Scale <= safe.Right);
+        Assert.True(detail.Bottom < dock.BuyRect.Y);
+    }
+
+    [Fact]
+    public void NarrowModeSubmenu_CentersProportionalCardsAboveBack()
+    {
+        LandscapeSafeBounds closedDuo = new(0f, 0f, 1680f, 1200f, 1680f, 1260f, ShortEdgePoints: 466f);
+        LandscapeModeSubmenuMetrics fiveModes = LandscapeLayoutMath.ComputeModeSubmenuLayout(closedDuo, 5f * 362f, 705f);
+        Assert.True(fiveModes.Scale > 0.85f);
+        Assert.InRange((fiveModes.VisualLeft + fiveModes.VisualRight) * 0.5f, closedDuo.CenterX - 1f, closedDuo.CenterX + 1f);
+        Assert.True(fiveModes.VisualBottom <= closedDuo.Bottom - 131.5f);
     }
 
     [Fact]
@@ -667,5 +830,47 @@ public sealed class LandscapeLayoutMathTests
         Assert.Equal(LandscapeLayoutMath.RewardRowHeight, rows.RowHeight);
         Assert.Equal(0f, rows.ExtraWidth);
         Assert.Equal(LandscapeLayoutMath.RewardRowFontSize, rows.FontSize);
+    }
+
+    [Fact]
+    public void CornerButtonPlacement_PreservesEdgeOverhangInSafeAreaAndClearsNotchInFullScreen()
+    {
+        LandscapeSafeBounds safe = Iphone11ProSafeArea();
+        LandscapeCornerButtonPlacement safeBack = LandscapeLayoutMath.ComputeCornerButtonPlacement(
+            gameShowX: -40f, gameShowY: 726f, gameHideX: -220f, buttonHeight: 110f, rightEdge: false, safe);
+        Assert.Equal(-40f, safeBack.ShowX);
+        Assert.Equal(726f, safeBack.ShowY);
+        Assert.Equal(-220f, safeBack.HideX);
+
+        LandscapeCornerButtonPlacement safeConfirm = LandscapeLayoutMath.ComputeCornerButtonPlacement(
+            gameShowX: safe.CanvasWidth - 160f, gameShowY: 726f, gameHideX: safe.CanvasWidth + 20f,
+            buttonHeight: 110f, rightEdge: true, safe, targetBottomY: safe.Bottom - 18f);
+        Assert.Equal(safe.CanvasWidth - 160f, safeConfirm.ShowX);
+        Assert.Equal(safe.Bottom - 18f - 110f, safeConfirm.ShowY);
+        Assert.Equal(safe.CanvasWidth + 20f, safeConfirm.HideX);
+
+        // Full Screen shifts ShowX inward past the notch while keeping disabled HideX off the physical canvas.
+        LandscapeSafeBounds full = Iphone11ProFullScreen();
+        LandscapeCornerButtonPlacement fullBack = LandscapeLayoutMath.ComputeCornerButtonPlacement(
+            gameShowX: -40f, gameShowY: 726f, gameHideX: -220f, buttonHeight: 110f, rightEdge: false, full);
+        Assert.Equal(full.Left - 40f, fullBack.ShowX);
+        Assert.True(fullBack.ShowX + 67f >= full.Left);
+        Assert.True(fullBack.HideX <= -220f);
+
+        LandscapeCornerButtonPlacement fullConfirm = LandscapeLayoutMath.ComputeCornerButtonPlacement(
+            gameShowX: full.CanvasWidth - 160f, gameShowY: 726f, gameHideX: full.CanvasWidth + 20f,
+            buttonHeight: 110f, rightEdge: true, full, targetBottomY: full.Bottom - 18f);
+        Assert.Equal(full.Right - 160f, fullConfirm.ShowX);
+        Assert.True(fullConfirm.ShowX + 115f <= full.Right);
+        Assert.True(fullConfirm.HideX >= full.CanvasWidth + 20f);
+    }
+
+    [Fact]
+    public void CornerButtonPlacement_ClampsBottomAboveSafeBottomOnShortCanvas()
+    {
+        var shortSafe = new LandscapeSafeBounds(0f, 0f, 1920f, 800f, 1920f, 1080f, ShortEdgePoints: 375f);
+        LandscapeCornerButtonPlacement back = LandscapeLayoutMath.ComputeCornerButtonPlacement(
+            gameShowX: -40f, gameShowY: 726f, gameHideX: -220f, buttonHeight: 110f, rightEdge: false, shortSafe);
+        Assert.Equal(800f - 12f - 110f, back.ShowY);
     }
 }

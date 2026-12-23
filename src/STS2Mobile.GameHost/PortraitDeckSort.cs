@@ -12,7 +12,7 @@ internal sealed partial class PortraitDeckSort : Control
     internal const float BandHeight = PortraitBands.MinTarget + 12f;
     private const float Gap = 16f;
     private const float SideInset = 56f;
-    private static readonly string[] Sorters = ["ObtainedSorter", "CardTypeSorter", "CostSorter", "AlphabeticalSorter"];
+    internal static readonly string[] Sorters = ["ObtainedSorter", "CardTypeSorter", "CostSorter", "AlphabeticalSorter"];
 
     private Control[] _native = [];
     private readonly HBoxContainer _row = new() { Name = "Header" };

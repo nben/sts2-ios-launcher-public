@@ -6,7 +6,9 @@ namespace STS2Mobile.Launcher;
 /// <summary>What the player reads about getting the game: plain sentences that say what happened to their files and what to do.</summary>
 public static class GameInstallMessages
 {
-    public const string ChooseVersion = "Which version of the game do you want?\nSteam's normal version (Stable), or its beta. Saves do not always move between them.";
+    public const string ChooseVersion = "Which version do you want?\nStable is the regular Steam release. Beta has changes being tested. Saves do not always move between them.";
+    public const string StableLabel = "Stable version";
+    public const string BetaLabel = "Beta version";
     public const string UntestedChecked = "This build has not been tested with this app, but its code was checked first: every change the game needs fits it, and it has everything the app's code uses.";
     public const string BetaToStable = "Saves made in the beta may not open in Stable.";
     private const double Gigabyte = 1_000_000_000;
@@ -77,8 +79,6 @@ public static class GameInstallMessages
         ? $"Delete the game from this {device}? That frees {Gb(bytes)}.\n{KeptOn(device)} Playing again means downloading it again."
         : $"Delete what was downloaded so far?\n{KeptOn(device)} Playing means downloading the game from the start.";
 
-    public static string Deleted => DeletedOn();
-
     public static string DeletedOn(string device = "iPhone") => $"The game was deleted. {KeptOn(device)}";
 
     /// <summary>The result the player sees once every file is in.</summary>
@@ -102,8 +102,8 @@ public static class GameInstallMessages
     public static string CheckingCode(string name, long codeBytes) =>
         $"Checking Steam's {name} version with this app.\nOnly its code comes first ({Mb(codeBytes)}), to see that it runs before the whole game is downloaded.";
 
-    public static string Progress(int percent, long doneBytes, long totalBytes) =>
-        $"Downloading the game: {percent}%, {Gb(doneBytes)} of {Gb(totalBytes)}.\nIf you leave this app, it carries on from here when you come back.";
+    public static string Progress(long doneBytes, long totalBytes) =>
+        $"Downloading {Gb(doneBytes).Replace(' ', '\u00a0')} of {Gb(totalBytes).Replace(' ', '\u00a0')}\nIf you leave the app, the download resumes when you come back.";
 
     /// <summary>Why a download stopped. <see cref="IOException"/> 28 is the system's "no space left on device".</summary>
     public static string Failure(Exception error, string device = "iPhone")

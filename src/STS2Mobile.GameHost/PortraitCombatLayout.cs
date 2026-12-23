@@ -10,7 +10,7 @@ namespace STS2Mobile.GameHost;
 
 /// <summary>
 /// Portrait-mode combat room layout: the hand (<c>NPlayerHand</c>) fanned in two rows when it holds more cards than one row
-/// fits, a mid-screen HUD bar, corner piles, and unplayable cards drawn darker. Captures initial desktop layout before any portrait edit so toggling Portrait Mode
+/// fits, corner piles, and unplayable cards drawn darker. Captures initial desktop layout before any portrait edit so toggling Portrait Mode
 /// off mid-fight restores the original landscape combat layout. The End Turn and pile buttons are 44 points
 /// across, and each creature's health display and intents are drawn at one size on the canvas so their text is 11 points.
 /// </summary>
@@ -75,10 +75,11 @@ internal sealed class PortraitCombatLayout
     private readonly Dictionary<ulong, Control.MouseFilterEnum> _endTurnFilters = new();
     private readonly Dictionary<ulong, (Vector2 Position, Vector2 Scale)> _bossArmOriginals = new();
     private readonly Dictionary<ulong, BossArmFit> _bossArmFits = new();
-    private readonly List<UiRect> _intentRects = new();
+    private readonly CombatReadouts _readouts = new();
     private readonly Dictionary<ulong, Transform2D> _drawnHand = new();
     private Node? _liftedAttackPlay;
     private float _lastStageTopY = PortraitBands.RunContentTop;
+    private float _canvasWidth = SafeAreaCanvas.PortraitWidth;
     private float _lastCanvasHeight = SafeAreaCanvas.MinPortraitHeight;
     private CombatReflection? _reflection;
 
@@ -97,7 +98,6 @@ internal sealed class PortraitCombatLayout
         float canvasHeight = Math.Max(tree.Root.GetVisibleRect().Size.Y, SafeAreaCanvas.MinPortraitHeight);
         float delta = (float)roomControl.GetProcessDeltaTime();
         ApplyCombatRoomPortrait(roomControl, refl, capHeight, stageTopY ?? capHeight + PortraitBands.RunContentTop, canvasHeight, delta);
-        FitCombatFtueModal(tree.Root, portrait: true);
     }
 
     /// <summary>
@@ -123,7 +123,9 @@ internal sealed class PortraitCombatLayout
         if (_rooms.TryGetValue(roomControl.GetInstanceId(), out CombatRoomState? state) && state.ProceedTarget is { } proceedTarget &&
             ProceedButton(roomControl) is { } proceed && proceed.IsVisibleInTree())
             ProceedButtonSlide.Step(proceed, proceedTarget, (float)roomControl.GetProcessDeltaTime());
-        SyncHandAndPlayabilityPortrait(hand, refl, safeBottomInset, out _, beforeDraw: true);
+        SyncHandAndPlayabilityPortrait(hand, refl, safeBottomInset, beforeDraw: true);
+        Rect2 inset = tree.Root.GetVisibleRect().Grow(-6f);
+        foreach (var creature in _creatures.Values) creature.FitReticle(inset);
     }
 
     private static Control? ProceedButton(Control room) =>
@@ -135,11 +137,10 @@ internal sealed class PortraitCombatLayout
         ApplyCombatRoomPortrait(roomControl, refl, capHeight, stageTopY ?? capHeight + PortraitBands.RunContentTop, canvasHeight, delta: 1f);
     }
 
-    public void RestoreLandscape(Node root)
+    public void RestoreLandscape()
     {
         CombatReflection refl = EnsureReflection();
 
-        FitCombatFtueModal(root, portrait: false);
         if (_liftedAttackPlay is { } play && GodotObject.IsInstanceValid(play) && play.IsInsideTree() &&
             !play.IsQueuedForDeletion() && refl.CardPlayHolderProp?.GetValue(play) is Control held && GodotObject.IsInstanceValid(held))
         {
@@ -165,7 +166,7 @@ internal sealed class PortraitCombatLayout
                 label.Visible = visible;
         }
         _handIndexVisible.Clear();
-        _intentRects.Clear();
+        _readouts.Restore();
 
         foreach ((ulong creatureId, CreatureDesktopState state) in _creatures)
         {
@@ -184,6 +185,7 @@ internal sealed class PortraitCombatLayout
 
     public void PruneDead()
     {
+        _readouts.PruneDead();
         var dead = new List<ulong>();
         foreach (ulong id in _rooms.Keys)
             if (!GodotObject.IsInstanceIdValid(id)) dead.Add(id);
@@ -248,34 +250,6 @@ internal sealed class PortraitCombatLayout
         label.AddThemeFontSizeOverride("font_size", fontSize);
     }
 
-    private static void FitCombatFtueModal(Node root, bool portrait)
-    {
-        if (!GodotObject.IsInstanceValid(root)) return;
-        Control? ftue = FindCombatRulesFtue(root);
-        if (ftue == null) return;
-        if (portrait)
-        {
-            ftue.PivotOffset = ftue.Size * 0.5f;
-            ftue.Scale = new Vector2(0.68f, 0.68f);
-        }
-        else
-        {
-            ftue.Scale = Vector2.One;
-        }
-    }
-
-    private static Control? FindCombatRulesFtue(Node node)
-    {
-        foreach (Node child in node.GetChildren())
-        {
-            if (child is Control c && c.GetType().FullName == "MegaCrit.Sts2.Core.Nodes.Ftue.NCombatRulesFtue")
-                return c;
-            if (FindCombatRulesFtue(child) is { } nested)
-                return nested;
-        }
-        return null;
-    }
-
     private void ApplyCombatRoomPortrait(
         Control room,
         CombatReflection refl,
@@ -305,36 +279,28 @@ internal sealed class PortraitCombatLayout
         }
 
         float safeBottomInset = SafeBottomInset(room, canvasHeight);
+        _canvasWidth = room.GetViewportRect().Size.X;
         _lastStageTopY = stageTopY;
         _lastCanvasHeight = canvasHeight;
         Control? hand = ui?.GetNodeOrNull<Control>("%Hand") ?? ui?.GetNodeOrNull<Control>("Hand");
-        bool twoRows = SyncHandAndPlayabilityPortrait(hand, refl, safeBottomInset, out bool hasStarCounter);
-        if (ui != null && refl.StarCounterField?.GetValue(ui) is CanvasItem starItem && starItem.IsVisibleInTree())
-            hasStarCounter = true;
-
-        PortraitHudLayout targetHud = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows, hasStarCounter, safeBottomInset);
-
-        if (!state.HasSmoothedHud)
-        {
-            state.SmoothedHudTopY = targetHud.HudTopY;
-            state.HasSmoothedHud = true;
-        }
-        else
-        {
-            float alpha = delta >= 0.5f ? 1f : 1f - MathF.Exp(-14f * Math.Max(0.001f, delta));
-            state.SmoothedHudTopY = Mathf.Lerp(state.SmoothedHudTopY, targetHud.HudTopY, alpha);
-            if (MathF.Abs(state.SmoothedHudTopY - targetHud.HudTopY) < 0.5f)
-                state.SmoothedHudTopY = targetHud.HudTopY;
-        }
-
-        float hudDeltaY = state.SmoothedHudTopY - targetHud.HudTopY;
+        SyncHandAndPlayabilityPortrait(hand, refl, safeBottomInset);
+        bool hasStarCounter = ui != null && refl.StarCounterField?.GetValue(ui) is CanvasItem starItem && starItem.IsVisibleInTree();
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, hasStarCounter, safeBottomInset, _canvasWidth);
         if (ui != null)
         {
-            LayoutCombatHudPortrait(ui, room, refl, targetHud, hudDeltaY, state, delta);
+            LayoutCombatHudPortrait(ui, room, refl, hud, state, delta);
             KeepEndTurnUnlitWhileHolding(ui, hand, refl);
         }
 
-        LayoutCombatStagePortrait(room, refl, state, capHeight, stageTopY, state.SmoothedHudTopY, canvasHeight, twoRows);
+        float alpha = delta >= 0.5f ? 1f : 1f - MathF.Exp(-14f * Math.Max(0.001f, delta));
+        LayoutCombatStagePortrait(room, refl, state, capHeight, stageTopY, hud.HudTopY, canvasHeight, alpha);
+    }
+
+    private static float EaseTowards(ref float? value, float target, float alpha)
+    {
+        float next = value.HasValue ? Mathf.Lerp(value.Value, target, alpha) : target;
+        value = MathF.Abs(next - target) < 0.5f ? target : next;
+        return value.Value;
     }
 
     /// <summary>
@@ -381,21 +347,27 @@ internal sealed class PortraitCombatLayout
         return safe.HasArea() ? Math.Max(0f, canvasHeight - safe.End.Y) : 0f;
     }
 
-    private bool SyncHandAndPlayabilityPortrait(Control? hand, CombatReflection refl, float safeBottomInset, out bool hasStarCounter, bool beforeDraw = false)
+    private void SyncHandAndPlayabilityPortrait(Control? hand, CombatReflection refl, float safeBottomInset, bool beforeDraw = false)
     {
-        hasStarCounter = false;
         if (hand == null)
-            return false;
+            return;
 
         Control? container = hand.GetNodeOrNull<Control>("%CardHolderContainer") ?? hand.GetNodeOrNull<Control>("CardHolderContainer");
         if (container == null)
-            return false;
+            return;
 
         float extraBottomLift = PortraitCombatMath.ExtraBottomLift(safeBottomInset);
         bool combatInProgress = refl.IsCombatInProgress();
         bool inCardPlay = (bool)(refl.HandInCardPlayProp?.GetValue(hand) ?? false);
         bool isDisabled = (bool)(refl.HandIsDisabledField?.GetValue(hand) ?? false);
         bool inPlayMode = refl.HandCurrentModeProp?.GetValue(hand)?.ToString() is null or "Play";
+        // Keep the horizontal slide beside Peek, above either hand layout.
+        if (hand.GetNodeOrNull<Control>("%SelectModeConfirmButton") is { } confirm && confirm.IsVisibleInTree())
+        {
+            float y = (_lastCanvasHeight - confirm.Size.Y) * 0.5f;
+            if (Math.Abs(confirm.GlobalPosition.Y - y) > 0.5f)
+                confirm.GlobalPosition = new Vector2(confirm.GlobalPosition.X, y);
+        }
         object? focusedObj = refl.HandFocusedHolderProp?.GetValue(hand);
 
         var activeHolders = new List<Control>();
@@ -439,7 +411,7 @@ internal sealed class PortraitCombatLayout
         var activeDimmedCardIds = new HashSet<ulong>();
 
         float hudTopY = PortraitCombatMath.ComputeHudLayout(
-            _lastCanvasHeight, _lastStageTopY, twoRows, hasStarCounter: false, safeBottomInset).HudTopY;
+            _lastCanvasHeight, hasStarCounter: false, safeBottomInset, _canvasWidth).HudTopY;
 
         foreach (Control holder in allHoldersInHand)
         {
@@ -451,6 +423,14 @@ internal sealed class PortraitCombatLayout
         // The game reparents the picked card and starts moving it to the pointer before the next draw.
         bool recordHand = beforeDraw && !holding;
         if (recordHand) _drawnHand.Clear();
+        Control? raised = inPlayMode && !holding && focusedIndex >= 0 && activeHolders[focusedIndex] == PhoneTouchCards.RaisedHolder
+            ? activeHolders[focusedIndex] : null;
+        float points = raised == null ? 0f : (float)SafeAreaCanvas.ShortEdgePoints();
+        RichTextLabel? rules = null;
+        if (raised != null && points is > 0f and < LandscapeLayoutMath.DesktopShortEdgePoints &&
+            PortraitCombatMath.UseBottomRow(_lastCanvasHeight) && refl.CardHolderCardNodeProp?.GetValue(raised) is Control readingCard)
+            rules = readingCard.GetNodeOrNull<RichTextLabel>("%DescriptionLabel");
+        int rulesFont = _readouts.FitReadingRules(rules, _canvasWidth, points);
         for (int i = 0; i < activeHolders.Count; i++)
         {
             Control holder = activeHolders[i];
@@ -465,13 +445,16 @@ internal sealed class PortraitCombatLayout
                 playable,
                 isDisabled,
                 forceTwoRows: twoRows,
-                extraBottomLift: extraBottomLift);
+                extraBottomLift: extraBottomLift,
+                canvasWidth: _canvasWidth,
+                canvasHeight: _lastCanvasHeight);
 
             bool isFocused = focusedIndex == i;
-            if (isFocused && inPlayMode && !holding && holder == PhoneTouchCards.RaisedHolder)
+            if (holder == raised)
             {
                 slot = PortraitCombatMath.ComputePortraitReadingCardSlot(
-                    slot.LocalX, _lastStageTopY, hudTopY, _lastCanvasHeight, _intentRects);
+                    slot.LocalX, _lastStageTopY, hudTopY, _lastCanvasHeight, _readouts.Intents, _canvasWidth, _readouts.Counters,
+                    points, rulesFont);
             }
             var slotPosition = new Vector2(slot.LocalX, slot.LocalY);
             var slotScale = new Vector2(slot.Scale, slot.Scale);
@@ -528,8 +511,6 @@ internal sealed class PortraitCombatLayout
                     _dimmedCardChildren.Remove(cardId);
             }
         }
-
-        return twoRows;
     }
 
     private void LiftAttack(Control holder, Control container, CombatReflection refl, int count, int index,
@@ -538,7 +519,8 @@ internal sealed class PortraitCombatLayout
         if (!_drawnHand.TryGetValue(holder.GetInstanceId(), out Transform2D pose))
         {
             PortraitCardSlot slot = PortraitCombatMath.ComputeHandCardSlot(count, index, -1,
-                playable: true, handDisabled: false, extraBottomLift: extraBottomLift);
+                playable: true, handDisabled: false, extraBottomLift: extraBottomLift, canvasWidth: _canvasWidth,
+                canvasHeight: _lastCanvasHeight);
             pose = new Transform2D(Mathf.DegToRad(slot.AngleDegrees), Vector2.One * slot.Scale, 0f,
                 new Vector2(slot.LocalX, slot.LocalY));
             _drawnHand[holder.GetInstanceId()] = pose;
@@ -591,7 +573,7 @@ internal sealed class PortraitCombatLayout
                 : SafeAreaCanvas.MinPortraitHeight;
             float safeBottomInset = SafeBottomInset(hand, canvasHeight);
             _lastCanvasHeight = canvasHeight;
-            SyncHandAndPlayabilityPortrait(hand, EnsureReflection(), safeBottomInset, out _);
+            SyncHandAndPlayabilityPortrait(hand, EnsureReflection(), safeBottomInset);
         }
         catch (Exception error)
         {
@@ -774,12 +756,11 @@ internal sealed class PortraitCombatLayout
         _boostedHighlights.Clear();
     }
 
-    private static void LayoutCombatHudPortrait(
+    private void LayoutCombatHudPortrait(
         Control ui,
         Control room,
         CombatReflection refl,
         PortraitHudLayout hud,
-        float hudDeltaY,
         CombatRoomState state,
         float delta)
     {
@@ -789,7 +770,7 @@ internal sealed class PortraitCombatLayout
             energyContainer.AnchorRight = 0f;
             energyContainer.AnchorTop = 0f;
             energyContainer.AnchorBottom = 0f;
-            Vector2 energyPos = new(hud.EnergyContainerX, hud.EnergyContainerY + hudDeltaY);
+            Vector2 energyPos = new(hud.EnergyContainerX, hud.EnergyContainerY);
             energyContainer.Position = energyPos;
 
             if (refl.EnergyCounterField?.GetValue(ui) is Control energyCounter)
@@ -808,7 +789,7 @@ internal sealed class PortraitCombatLayout
                 starCounter.AnchorRight = 0f;
                 starCounter.AnchorTop = 0f;
                 starCounter.AnchorBottom = 0f;
-                starCounter.Position = new Vector2(hud.StarX, hud.StarY + hudDeltaY);
+                starCounter.Position = new Vector2(hud.StarX, hud.StarY);
             }
             else
             {
@@ -824,10 +805,13 @@ internal sealed class PortraitCombatLayout
             foolUi.AnchorTop = 0f;
             foolUi.AnchorBottom = 0f;
             foolUi.Scale = new Vector2(0.72f, 0.72f);
-            foolUi.Position = new Vector2(14f, hud.HudTopY + hudDeltaY - 190f);
+            float foolY = PortraitCombatMath.UseBottomRow(_lastCanvasHeight)
+                ? _lastStageTopY + 12f
+                : hud.HudTopY - 190f;
+            foolUi.Position = new Vector2(14f, foolY);
         }
 
-        // End Turn button: kill desktop ShowPos/HidePos tween and glide horizontally from right edge of the mid-bar.
+        // End Turn button: kill desktop ShowPos/HidePos tween and glide horizontally from right edge of the HUD row above the hand.
         float endTurnShowX = hud.EndTurnShowX;
         float endTurnLeftEdge = endTurnShowX + 110f * (1f - hud.EndTurnScale);
         if ((ui.GetNodeOrNull<Control>("%EndTurnButton") ?? ui.GetNodeOrNull<Control>("EndTurnButton")) is { } endTurn)
@@ -843,7 +827,7 @@ internal sealed class PortraitCombatLayout
 
             int btnState = Convert.ToInt32(refl.EndTurnStateField?.GetValue(endTurn) ?? 2);
             bool hidden = btnState == 2;
-            Vector2 targetEndTurn = new(hidden ? hud.EndTurnHideX : endTurnShowX, hud.EndTurnShowY + hudDeltaY);
+            Vector2 targetEndTurn = new(hidden ? hud.EndTurnHideX : endTurnShowX, hud.EndTurnShowY);
             if (!state.EndTurnInitialized || delta >= 0.5f)
             {
                 endTurn.Position = targetEndTurn;
@@ -869,15 +853,13 @@ internal sealed class PortraitCombatLayout
             // 150 by 70 about its centre (75, 35): its right edge stops short of the End Turn button, and its touch area
             // reaches 40 units above and below the picture (44 points tall, the picture stays as it was).
             float pingShowX = endTurnLeftEdge - 8f - 75f * (1f + 0.85f);
-            pingBtn.Position = new Vector2(pingHidden ? 1140f : pingShowX, hud.EndTurnShowY + hudDeltaY + 10f);
+            pingBtn.Position = new Vector2(pingHidden ? _canvasWidth + 60f : pingShowX, hud.EndTurnShowY + 10f);
             PhoneHitArea.Grow(pingBtn, 0f, 40f, 0f, 40f);
         }
 
-        // Proceed button at end of fight: keep inside 1080-wide canvas instead of clipping at desktop X=890..1130.
-        // OnFramePreDraw moves it there each frame.
         if (ProceedButton(room) is { } proceedBtn)
         {
-            state.ProceedTarget = new Vector2(1080f - Math.Max(200f, proceedBtn.Size.X) - 24f, hud.EndTurnShowY + hudDeltaY - 6f);
+            state.ProceedTarget = new Vector2(_canvasWidth - Math.Max(200f, proceedBtn.Size.X) - 24f, hud.EndTurnShowY - 6f);
             if (delta >= 0.5f) ProceedButtonSlide.Step(proceedBtn, state.ProceedTarget.Value, delta);
         }
 
@@ -918,8 +900,8 @@ internal sealed class PortraitCombatLayout
                 LayoutPileButton(
                     exhaustPile,
                     refl,
-                    new Vector2(hud.ExhaustShowX, hud.ExhaustShowY + hudDeltaY),
-                    new Vector2(hud.ExhaustHideX, hud.ExhaustShowY + hudDeltaY),
+                    new Vector2(hud.ExhaustShowX, hud.ExhaustShowY),
+                    new Vector2(hud.ExhaustHideX, hud.ExhaustShowY),
                     hud.ExhaustScale);
             }
         }
@@ -949,7 +931,7 @@ internal sealed class PortraitCombatLayout
         float stageTopY,
         float hudTopY,
         float canvasHeight,
-        bool twoRows)
+        float alpha)
     {
         Control? sceneContainer = room.GetNodeOrNull<Control>("%CombatSceneContainer") ?? room.GetNodeOrNull<Control>("CombatSceneContainer");
         if (sceneContainer == null)
@@ -958,22 +940,25 @@ internal sealed class PortraitCombatLayout
         sceneContainer.Scale = Vector2.One;
         sceneContainer.PivotOffset = sceneContainer.Size * 0.5f;
 
-        float frontFeetY = PortraitCombatMath.ComputeFrontFeetY(hudTopY, twoRows);
+        bool compact = hudTopY - stageTopY < 720f;
+        float frontFeetY = PortraitCombatMath.ComputeFrontFeetY(hudTopY, compact);
         LayoutStageBackgroundPortrait(sceneContainer, capHeight, frontFeetY, canvasHeight);
 
         Control? allyContainer = sceneContainer.GetNodeOrNull<Control>("%AllyContainer") ?? sceneContainer.GetNodeOrNull<Control>("AllyContainer");
         Control? enemyContainer = sceneContainer.GetNodeOrNull<Control>("%EnemyContainer") ?? sceneContainer.GetNodeOrNull<Control>("EnemyContainer");
-        Vector2 centerOrigin = new(540f, canvasHeight * 0.5f);
+        Vector2 centerOrigin = new(SafeAreaCanvas.PortraitWidth * 0.5f, canvasHeight * 0.5f);
+        float stageInset = (_canvasWidth - SafeAreaCanvas.PortraitWidth) * 0.5f;
+        Vector2 stageCenter = centerOrigin + new Vector2(stageInset, 0f);
 
         if (allyContainer != null)
         {
             allyContainer.Scale = Vector2.One;
-            allyContainer.Position = centerOrigin;
+            allyContainer.Position = stageCenter;
         }
         if (enemyContainer != null)
         {
             enemyContainer.Scale = Vector2.One;
-            enemyContainer.Position = centerOrigin;
+            enemyContainer.Position = stageCenter;
         }
 
         var players = new List<Control>();
@@ -1018,7 +1003,7 @@ internal sealed class PortraitCombatLayout
         state.SyncEnemySlotOrder(currentEnemies, _creatures);
 
         PortraitCreatureSlot[] allySlots = PortraitCombatMath.ComputeAllyStageSlots(
-            players.Count, pets.Count, hasOrbs, stageTopY, hudTopY, twoRows);
+            players.Count, pets.Count, hasOrbs, stageTopY, hudTopY, compact);
 
         // The game stands some enemies on the player's left (the Kaiser Crab's Crusher, with the
         // player in the middle and the Rocket on the right; its Surrounded power makes the side the player faces matter).
@@ -1061,23 +1046,30 @@ internal sealed class PortraitCombatLayout
 
         if (surrounded)
         {
-            LayoutSurroundingEnemies(refl, state, sceneContainer, leftEnemies, currentEnemies, centerOrigin, stageTopY, hudTopY, twoRows);
+            LayoutSurroundingEnemies(refl, state, sceneContainer, leftEnemies, currentEnemies, centerOrigin, stageTopY, hudTopY, compact);
             return;
         }
 
         // The enemies' hit boxes start a fifth of the width right of the player's (half of it from pets and other players),
         // measured from where the allies stand now; the desktop places would stand the enemy much closer to the player.
         float playersRight = 0f, alliesRight = 0f;
+        // Screen shake moves the whole scene and must not change the gaps between enemies.
+        Transform2D toStage = sceneContainer.GetGlobalTransformWithCanvas().AffineInverse();
         foreach (Control ally in orderedAllies)
         {
-            if (HitboxCanvasRight(ally) is not float right) continue;
+            if (HitboxStageRight(ally, toStage) is not float right) continue;
+            right -= stageInset;
             alliesRight = Math.Max(alliesRight, right);
             if (players.Contains(ally)) playersRight = Math.Max(playersRight, right);
         }
         float enemyLeft = PortraitCombatMath.EnemyStageLeft(playersRight, alliesRight, LoneEnemyLeft);
 
         int slotCount = state.EnemySlotOrder.Count;
-        PortraitCreatureSlot[] enemySlots = PortraitCombatMath.ComputeEnemyStageSlots(slotCount, stageTopY, hudTopY, twoRows);
+        if (slotCount == 3 && PortraitLayout.Current?.RelicsEndBefore(stageInset + enemyLeft - IntentBandHeight) == true)
+            stageTopY = capHeight + PortraitBands.TopBarHeight + PortraitCombatMath.RelicBandTopGap;
+        PortraitCreatureSlot[] enemySlots = PortraitCombatMath.ComputeEnemyStageSlots(
+            slotCount, stageTopY, hudTopY, compact);
+        if (slotCount < 4) state.RearFeetY = null;
         // A lone enemy may take the whole stage right of the player, so elites and bosses stand taller than the player,
         // and enemies in a group may stand taller; the intents above their heads still stay under the relic strip (ApplyCreatureSlot).
         float maxEnemyW = slotCount >= 5 ? 300f : (slotCount == 4 ? 330f : (slotCount >= 2 ? 390f : PortraitCombatMath.EnemyStageRight - enemyLeft));
@@ -1085,8 +1077,8 @@ internal sealed class PortraitCombatLayout
         // Short enemies grow toward about the player's height (PortraitCombatMath.FitCreatureScale), in groups of four or
         // more only as far as the back row leaves room.
         float enemyGrowTo = slotCount >= 4 && enemySlots.Length >= 2
-            ? PortraitCombatMath.GrowHeightUnderBackRow(enemySlots[0].CanvasFeetY - enemySlots[1].CanvasFeetY, IntentBandHeight, twoRows)
-            : PortraitCombatMath.CreatureGrowHeight(twoRows);
+            ? PortraitCombatMath.GrowHeightUnderBackRow(enemySlots[0].CanvasFeetY - enemySlots[1].CanvasFeetY, IntentBandHeight, compact)
+            : PortraitCombatMath.CreatureGrowHeight(compact);
         float maxEnemyBar = slotCount switch
         {
             <= 1 => 440f,
@@ -1132,7 +1124,7 @@ internal sealed class PortraitCombatLayout
 
         if (slotCount == 3 && enemies.Length == 3)
         {
-            ref float tallest = ref state.MiddleFrontHeight[twoRows ? 1 : 0];
+            ref float tallest = ref state.MiddleFrontHeight[compact ? 1 : 0];
             foreach (int i in new[] { 0, 2 })
             {
                 if (enemies[i] is not Control front) continue;
@@ -1145,9 +1137,25 @@ internal sealed class PortraitCombatLayout
                 float floorY = enemySlots[0].CanvasFeetY;
                 enemySlots[1] = enemySlots[1] with
                 {
-                    CanvasFeetY = PortraitCombatMath.GroundedMiddleFeetY(floorY, floorY - tallest, stageTopY, IntentBandHeight, twoRows),
+                    CanvasFeetY = PortraitCombatMath.GroundedMiddleFeetY(floorY, floorY - tallest, stageTopY, IntentBandHeight, compact),
                 };
             }
+        }
+
+        // The middle enemy cannot rise past the relics. Once the front pair reach their minimum height,
+        // the middle bar and badge must fit between their intents. A double intent takes more space on the right.
+        const float minHeight = 140f;
+        const float headroom = PortraitCombatMath.HealthBarDrop + IntentBandHeight + 36f;
+        bool tight = slotCount == 3 && enemySlots[2].CanvasFeetY - enemySlots[1].CanvasFeetY < minHeight + headroom;
+        if (tight)
+            enemySlots[1] = enemySlots[1] with { CanvasX = enemySlots[1].CanvasX - OrderBadgeLocalWidth * StateDisplayCanvasScale * 0.5f };
+
+        float HeightLimit(int index)
+        {
+            if (slotCount < 3 || enemySlots[index].RowDepth == 0) return maxEnemyH;
+            float lift = enemySlots[index].CanvasFeetY - enemySlots[1].CanvasFeetY;
+            if (slotCount >= 4 && lift < minHeight + headroom) return maxEnemyH;
+            return Math.Min(maxEnemyH, Math.Max(minHeight, lift - headroom));
         }
 
         // Clamp every living enemy to [enemyLeft, EnemyStageRight], then enforce post-clamp horizontal monotonicity
@@ -1169,7 +1177,7 @@ internal sealed class PortraitCombatLayout
         {
             int slotIndex = aliveIndices[a];
             Control enemy = enemies[slotIndex]!;
-            float fittedScale = FittedCreatureScale(enemy, refl, enemySlots[slotIndex], maxEnemyW, maxEnemyH, stageTopY, isAlly: false, enemyGrowTo);
+            float fittedScale = FittedCreatureScale(enemy, refl, enemySlots[slotIndex], maxEnemyW, HeightLimit(slotIndex), stageTopY, isAlly: false, enemyGrowTo);
             (float lo, float hi) = HitboxLocalExtent(enemy, refl);
             float centerOffset = (lo + hi) * 0.5f * fittedScale;
             float fromX = enemyLeft - lo * fittedScale;
@@ -1184,6 +1192,19 @@ internal sealed class PortraitCombatLayout
 
         PortraitCombatMath.EnforceMonotonicCenters(centers, minCenters, maxCenters);
 
+        float rearY = slotCount >= 4 ? EaseTowards(ref state.RearFeetY, enemySlots[1].CanvasFeetY, alpha) : 0f;
+        if (slotCount >= 4)
+        {
+            float badge = OrderBadgeLocalWidth * StateDisplayCanvasScale + OrderBadgeCanvasGap;
+            Span<float> previous = stackalloc float[2] { float.NegativeInfinity, float.NegativeInfinity };
+            for (int a = 0; a < aliveCount; a++)
+            {
+                int depth = enemySlots[aliveIndices[a]].RowDepth;
+                float available = centers[a] - previous[depth] - badge - 8f;
+                maxEnemyBar = Math.Min(maxEnemyBar, Math.Max(142f, available));
+                previous[depth] = centers[a];
+            }
+        }
         bool showOrderBadges = slotCount >= 3;
         for (int a = 0; a < aliveCount; a++)
         {
@@ -1191,57 +1212,37 @@ internal sealed class PortraitCombatLayout
             Control enemy = enemies[slotIndex]!;
             float canvasX = centers[a] - centerOffsets[a];
             int orderNumber = showOrderBadges ? slotIndex + 1 : 0;
-            ApplyCreatureSlot(enemy, refl, enemySlots[slotIndex], centerOrigin, maxEnemyW, maxEnemyH, stageTopY, maxEnemyBar, isAlly: false,
+            float barWidth = tight && slotIndex == 1 ? MinHealthBarWidth : maxEnemyBar;
+            PortraitCreatureSlot slot = enemySlots[slotIndex];
+            if (slotCount >= 4) slot = slot with { CanvasFeetY = slot.RowDepth == 0 ? rearY : frontFeetY };
+            ApplyCreatureSlot(enemy, refl, slot, centerOrigin, maxEnemyW, HeightLimit(slotIndex), stageTopY, barWidth, isAlly: false,
                 minLeft: enemyLeft, maxRight: PortraitCombatMath.EnemyStageRight,
                 overrideCanvasX: canvasX, orderNumber: orderNumber, growTo: enemyGrowTo);
         }
 
-        RefreshCombatIntentRects(sceneContainer);
+        RefreshCombatReadouts(sceneContainer);
     }
 
-    private void RefreshCombatIntentRects(Control sceneContainer)
+    private void RefreshCombatReadouts(Control sceneContainer)
     {
-        _intentRects.Clear();
-        Control? enemyContainer = sceneContainer.GetNodeOrNull<Control>("%EnemyContainer") ?? sceneContainer.GetNodeOrNull<Control>("EnemyContainer");
-        if (enemyContainer == null || !enemyContainer.IsVisibleInTree())
-            return;
-
-        var stack = new Stack<Node>();
-        stack.Push(enemyContainer);
-        while (stack.Count > 0)
+        _readouts.BeginFrame();
+        float points = (float)SafeAreaCanvas.ShortEdgePoints();
+        float orbFont = MathF.Ceiling(LandscapeLayoutMath.MinReadableFontPoints * _canvasWidth /
+            (points > 0 ? points : LandscapeLayoutMath.PhoneBaselineShortEdgePoints));
+        foreach (string name in new[] { "EnemyContainer", "AllyContainer" })
         {
-            Node n = stack.Pop();
-            if (n is Control c && c.IsVisibleInTree() && c.GetType().Name == "NIntent")
-            {
-                if (c.Size.X >= 2f && c.Size.Y >= 2f)
-                {
-                    Transform2D xform = c.GetGlobalTransformWithCanvas();
-                    Vector2 size = c.Size;
-                    Vector2 c0 = xform * Vector2.Zero;
-                    Vector2 c1 = xform * new Vector2(size.X, 0f);
-                    Vector2 c2 = xform * size;
-                    Vector2 c3 = xform * new Vector2(0f, size.Y);
-                    float minX = Math.Min(Math.Min(c0.X, c1.X), Math.Min(c2.X, c3.X)) - 4f;
-                    float maxX = Math.Max(Math.Max(c0.X, c1.X), Math.Max(c2.X, c3.X)) + 4f;
-                    float minY = Math.Min(Math.Min(c0.Y, c1.Y), Math.Min(c2.Y, c3.Y)) - 4f;
-                    float maxY = Math.Max(Math.Max(c0.Y, c1.Y), Math.Max(c2.Y, c3.Y)) + 4f;
-                    if (maxX > minX && maxY > minY)
-                        _intentRects.Add(new UiRect(minX, minY, maxX - minX, maxY - minY));
-                }
-                continue;
-            }
-            foreach (Node child in n.GetChildren())
-                stack.Push(child);
+            if ((sceneContainer.GetNodeOrNull<Control>("%" + name) ?? sceneContainer.GetNodeOrNull<Control>(name))
+                is not { } group || !group.IsVisibleInTree()) continue;
+            foreach (Control part in CombatReadouts.VisibleParts(group)) _readouts.Measure(part, orbFont);
         }
     }
 
-    /// <summary>Where a creature's hit box ends on the right, on the canvas; null before it has one.</summary>
-    private float? HitboxCanvasRight(Control creature)
+    private float? HitboxStageRight(Control creature, Transform2D toStage)
     {
         if (!_creatures.TryGetValue(creature.GetInstanceId(), out CreatureDesktopState? st) || st.Hitbox is not { } hit ||
             !GodotObject.IsInstanceValid(hit) || hit.Size.X < 1f)
             return null;
-        Transform2D t = hit.GetGlobalTransformWithCanvas();
+        Transform2D t = toStage * hit.GetGlobalTransformWithCanvas();
         return Math.Max((t * Vector2.Zero).X, (t * new Vector2(hit.Size.X, 0f)).X);
     }
 
@@ -1268,9 +1269,7 @@ internal sealed class PortraitCombatLayout
         Control creature, CombatReflection refl, PortraitCreatureSlot slot, float maxW, float maxH, float stageTopY, bool isAlly,
         float growTo = 0f)
     {
-        // An enemy's intents stand above its head at a fixed size: an enemy tall enough to push them over the
-        // stage's top, into the relics, is drawn smaller. On an iPhone 11 Pro this bites while the hand has two rows: a
-        // lone enemy over 372 units tall, and the back row over 272 (two enemies), 210 (three) or 185 (four or five).
+        // Intents stay the same size above the enemy's head and must clear the relics.
         if (!isAlly)
             maxH = Math.Min(maxH, Math.Max(140f, slot.CanvasFeetY - stageTopY - IntentBandHeight));
         Vector2 rawBounds = refl.GetCreatureRawBoundsSize(creature);
@@ -1290,9 +1289,9 @@ internal sealed class PortraitCombatLayout
         Vector2 centerOrigin,
         float stageTopY,
         float hudTopY,
-        bool twoRows)
+        bool compact)
     {
-        float frontFeetY = PortraitCombatMath.ComputeFrontFeetY(hudTopY, twoRows);
+        float frontFeetY = PortraitCombatMath.ComputeFrontFeetY(hudTopY, compact);
         float middle = SafeAreaCanvas.PortraitWidth * 0.5f;
         var right = new List<Control>();
         foreach (Control enemy in currentEnemies)
@@ -1322,7 +1321,7 @@ internal sealed class PortraitCombatLayout
             {
                 int slotIdx = state.EnemySlotOrder.IndexOf(side[i].GetInstanceId());
                 int orderNumber = showOrderBadges && slotIdx >= 0 ? slotIdx + 1 : 0;
-                var slot = new PortraitCreatureSlot(from + (i + 0.5f) * width, frontFeetY - 14f, twoRows ? 0.90f : 0.98f, 1);
+                var slot = new PortraitCreatureSlot(from + (i + 0.5f) * width, frontFeetY - 14f, compact ? 0.90f : 0.98f, 1);
                 ApplyCreatureSlot(side[i], refl, slot, centerOrigin, width, 660f, stageTopY, Math.Min(width - 16f, 360f), isAlly: false,
                     minLeft: from + i * width, maxRight: from + (i + 1) * width, orderNumber: orderNumber);
             }
@@ -1332,7 +1331,7 @@ internal sealed class PortraitCombatLayout
         Side(right, middle + SurroundedPlayerHalf, SafeAreaCanvas.PortraitWidth - StageSideMargin);
         if (leftEnemies.Count == 1 && right.Count == 1)
             FitBackgroundBossArms(sceneContainer, leftEnemies[0], right[0]);
-        RefreshCombatIntentRects(sceneContainer);
+        RefreshCombatReadouts(sceneContainer);
     }
 
     /// <summary>
@@ -1476,9 +1475,21 @@ internal sealed class PortraitCombatLayout
                 minCanvasX: PortraitCombatMath.OrbEdgeMargin,
                 maxCanvasX: orbMaxRight);
             var orbScale = new Vector2(orbLayout.Scale, orbLayout.Scale);
-            var orbPos = new Vector2(orbLayout.LocalX, desktopOrbPos.Y);
             if ((orbMgr.Scale - orbScale).LengthSquared() > 0.001f)
                 orbMgr.Scale = orbScale;
+            float y = desktopOrbPos.Y;
+            if (orbCap > 0)
+            {
+                // The arc rises as slots are added. Measure from its unshifted origin so it can come back up.
+                float origin = orbMgr.Position.Y;
+                foreach (Node child in orbMgr.FindChildren("Bounds", "Control", recursive: true, owned: false))
+                {
+                    if (child is not Control bounds || !bounds.IsVisibleInTree()) continue;
+                    float top = bounds.GetGlobalTransformWithCanvas().Origin.Y;
+                    y = Math.Max(y, origin + (stageTopY - top) / fittedScale);
+                }
+            }
+            var orbPos = new Vector2(orbLayout.LocalX, y);
             if ((orbMgr.Position - orbPos).LengthSquared() > 0.25f)
                 orbMgr.Position = orbPos;
         }
@@ -1661,12 +1672,12 @@ internal sealed class PortraitCombatLayout
     }
 
     /// <summary>The left edge of something <paramref name="width"/> wide centred on <paramref name="centerX"/>, kept on the canvas.</summary>
-    private static float LeftEdgeOnCanvas(float centerX, float width, float minLeftMargin = StageSideMargin)
+    private float LeftEdgeOnCanvas(float centerX, float width, float minLeftMargin = StageSideMargin)
     {
         float half = width * 0.5f;
         float min = minLeftMargin + half;
-        float max = SafeAreaCanvas.PortraitWidth - StageSideMargin - half;
-        return (max < min ? SafeAreaCanvas.PortraitWidth * 0.5f : Math.Clamp(centerX, min, max)) - half;
+        float max = _canvasWidth - StageSideMargin - half;
+        return (max < min ? _canvasWidth * 0.5f : Math.Clamp(centerX, min, max)) - half;
     }
 
     private static void LayoutStageBackgroundPortrait(
@@ -1773,6 +1784,8 @@ internal sealed class PortraitCombatLayout
         private readonly bool _displayZAsRelative, _intentZAsRelative;
         private readonly Vector2 _intentScale, _intentPivot;
         private readonly float _barHitboxLeft, _barHitboxRight;
+        private readonly Control? _reticle;
+        private readonly List<(TextureRect Corner, float Left)> _corners = new(4);
         private Control? _boundsStandIn;
         private PanelContainer? _orderBadge;
         private Label? _orderBadgeLabel;
@@ -1803,6 +1816,10 @@ internal sealed class PortraitCombatLayout
             Control? orbMgr = refl.CreatureOrbManagerProp?.GetValue(creature) as Control;
             _orbScale = orbMgr?.Scale ?? Vector2.One;
             _orbPosition = orbMgr?.Position ?? Vector2.Zero;
+            _reticle = creature.GetNodeOrNull<Control>("%SelectionReticle");
+            if (_reticle != null)
+                foreach (Node child in _reticle.GetChildren())
+                    if (child is TextureRect corner) _corners.Add((corner, corner.OffsetLeft));
 
             // In the creature's scene the health display (NCreatureStateDisplay) is the node named HealthBar; inside it the
             // bar itself (NHealthBar) has that name again.
@@ -1829,6 +1846,21 @@ internal sealed class PortraitCombatLayout
         }
 
         public static CreatureDesktopState Capture(Control creature, CombatReflection refl) => new(creature, refl);
+
+        public void FitReticle(Rect2 inset)
+        {
+            if (_reticle == null || !GodotObject.IsInstanceValid(_reticle) || !_reticle.IsVisibleInTree() || _reticle.Modulate.A <= 0f) return;
+            Transform2D transform = _reticle.GetGlobalTransformWithCanvas();
+            if (Mathf.IsZeroApprox(transform.Determinant())) return;
+            Rect2 limits = transform.AffineInverse() * inset;
+            // The right corners are mirrored, so each corner's origin is its outside edge.
+            foreach (var (corner, left) in _corners)
+            {
+                float x = _reticle.Size.X * corner.AnchorLeft + left;
+                float target = Math.Clamp(x, limits.Position.X, limits.End.X);
+                if (!Mathf.IsEqualApprox(corner.Position.X, target)) corner.Position = new Vector2(target, corner.Position.Y);
+            }
+        }
 
         /// <summary>Where the game stood the creature across the stage (its container's units; the stage's middle is 0).</summary>
         public float DesktopX => _position.X;
@@ -2005,6 +2037,9 @@ internal sealed class PortraitCombatLayout
 
         public void Restore(Control creature, CombatReflection refl)
         {
+            foreach (var (corner, left) in _corners)
+                if (GodotObject.IsInstanceValid(corner))
+                    corner.Position += new Vector2(left - corner.OffsetLeft, 0f);
             // The larger health display and intents first: the game lays the display out again from the hit box below.
             RestoreStateDisplay();
             if (Intents != null && GodotObject.IsInstanceValid(Intents))
@@ -2030,13 +2065,11 @@ internal sealed class PortraitCombatLayout
 
     private sealed class CombatRoomState
     {
-        public bool HasSmoothedHud;
-        public float SmoothedHudTopY;
+        public float? RearFeetY;
         public bool EndTurnInitialized;
         public Vector2? ProceedTarget;
         public readonly List<ulong> EnemySlotOrder = new();
-        // How far above the front row's feet the higher head of the two front enemies in a fight of three reaches, with one
-        // and with two hand rows: kept, so the middle one does not move down when one in front dies.
+        // Keep the middle enemy in place when one in front dies.
         public readonly float[] MiddleFrontHeight = new float[2];
 
         private readonly Vector2 _sceneScale, _scenePivot, _scenePos;

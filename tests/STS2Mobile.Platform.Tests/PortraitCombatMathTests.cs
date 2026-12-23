@@ -2,6 +2,48 @@ namespace STS2Mobile.Platform.Tests;
 
 public class PortraitCombatMathTests
 {
+    [Theory]
+    [InlineData(1080, 5)]
+    [InlineData(1081, 8)]
+    [InlineData(1319, 4)]
+    [InlineData(1319, 5)]
+    [InlineData(1319, 8)]
+    [InlineData(1348, 10)]
+    public void ShortPortraitHandsLeaveRoomForHealthAndTheBottomControls(float width, int count)
+    {
+        const float height = 1920f;
+        var hud = PortraitCombatMath.ComputeHudLayout(height, hasStarCounter: true, canvasWidth: width);
+        float endLeft = hud.EndTurnShowX + 110f * (1f - hud.EndTurnScale);
+        float endRight = endLeft + 220f * hud.EndTurnScale;
+        float pileHalf = 40f * hud.PileScale;
+        Assert.True(hud.DrawShowX + 40f + pileHalf < hud.EnergyContainerX + 64f * (1f - hud.EnergyScale));
+        Assert.True(hud.ExhaustShowX + 40f + pileHalf + 150f < endLeft);
+        Assert.True(endRight < hud.DiscardShowX + 40f - pileHalf);
+        Assert.True(hud.EndTurnHideX + 110f * (1f - hud.EndTurnScale) > width);
+        Assert.True(hud.EndTurnShowY + 45f * (1f + hud.EndTurnScale) < height - PortraitCombatMath.DefaultSafeBottomInset);
+        float energyTop = hud.EnergyContainerY + 64f * (1f - hud.EnergyScale);
+        for (int i = 0; i < count; i++)
+        {
+            var card = PortraitCombatMath.ComputeHandCardSlot(count, i, -1, i % 2 == 0, false, canvasWidth: width, canvasHeight: height);
+            float angle = Math.Abs(card.AngleDegrees) * MathF.PI / 180f;
+            float half = card.Scale * (211f * MathF.Cos(angle) + 150f * MathF.Sin(angle));
+            Assert.True(height + card.LocalY - half > hud.HudTopY);
+            Assert.True(height + card.LocalY + half < energyTop);
+        }
+    }
+
+    [Fact]
+    public void ReadingCardUsesTheSpaceBesideAnIntentInAWidePortraitWindow()
+    {
+        const float width = 1319f, height = 1920f;
+        UiRect intent = new(580f, 708f, 180f, 100f);
+        var slot = PortraitCombatMath.ComputePortraitReadingCardSlot(-190f, 604f, 1080f, height, [intent], width);
+        float centre = width * 0.5f + slot.LocalX;
+        Assert.InRange(slot.Scale, PortraitCombatMath.MinReadingCardScale, PortraitCombatMath.ReadingCardScale);
+        Assert.True(centre + 150f * slot.Scale <= intent.X);
+        Assert.True(centre - (150f + PortraitCombatMath.ReadingCardCostBadgeOverhang) * slot.Scale >= 0f);
+    }
+
     [Fact]
     public void TargetedAttackLiftsGraduallyAndSettlesBackIntoItsSlot()
     {
@@ -153,9 +195,7 @@ public class PortraitCombatMathTests
     public void AllHandSlotsStayInsidePortraitCanvasAndClearCornerPiles(int count)
     {
         const float canvasHeight = 2341f;
-        const float stageTopY = 436f;
-        bool twoRows = PortraitCombatMath.UsesTwoCardRows(count);
-        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows);
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight);
 
         float drawPileTop = hud.DrawShowY + 40f - 40f * hud.PileScale;
         float energyBottom = hud.EnergyContainerY + 64f + 64f * hud.EnergyScale;
@@ -266,12 +306,11 @@ public class PortraitCombatMathTests
     public void CornerPilesClearRoundedCornersHomeIndicatorAndHandCards(float safeBottomInset)
     {
         const float canvasHeight = 2341f;
-        const float stageTopY = 508f;
         float extraLift = PortraitCombatMath.ExtraBottomLift(safeBottomInset);
 
         foreach (bool twoRows in new[] { false, true })
         {
-            PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows, hasStarCounter: false, safeBottomInset);
+            PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, safeBottomInset: safeBottomInset);
             float pileHalf = 40f * hud.PileScale;
             float drawLeft = hud.DrawShowX + 40f - pileHalf;
             float discardRight = hud.DiscardShowX + 40f + pileHalf;
@@ -307,19 +346,26 @@ public class PortraitCombatMathTests
         Assert.InRange(visibleBackHeight / cardHeight, 0.78f, 1.2f);
     }
 
-    [Fact]
-    public void StageDropsLowerWhenHandCollapsesFromTwoRowsToOneRow()
+    [Theory]
+    [InlineData(2339f, 98f)]
+    [InlineData(2352f, 118f)]
+    [InlineData(2100f, 130f)]
+    public void OneHudClearsBothHandSizesDuringAPlayOrDraw(float height, float inset)
     {
-        const float canvasHeight = 2341f;
-        const float stageTopY = 436f;
-        PortraitHudLayout hudTwo = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows: true);
-        PortraitHudLayout hudOne = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows: false);
-
-        Assert.True(hudOne.HudTopY > hudTwo.HudTopY + 180f);
-
-        PortraitCreatureSlot[] enemiesTwo = PortraitCombatMath.ComputeEnemyStageSlots(2, stageTopY, hudTwo.HudTopY, twoRows: true);
-        PortraitCreatureSlot[] enemiesOne = PortraitCombatMath.ComputeEnemyStageSlots(2, stageTopY, hudOne.HudTopY, twoRows: false);
-        Assert.True(enemiesOne[0].CanvasFeetY > enemiesTwo[0].CanvasFeetY + 120f);
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(height, safeBottomInset: inset);
+        float controlsBottom = Math.Max(hud.EndTurnShowY + 45f * (1f + hud.EndTurnScale),
+            hud.EnergyContainerY + 64f * (1f + hud.EnergyScale));
+        foreach (int count in new[] { 5, 6, 8, 10 })
+        {
+            for (int i = 0; i < count; i++)
+            {
+                var card = PortraitCombatMath.ComputeHandCardSlot(count, i, -1, true, false,
+                    extraBottomLift: PortraitCombatMath.ExtraBottomLift(inset), canvasHeight: height);
+                float angle = Math.Abs(card.AngleDegrees) * MathF.PI / 180f;
+                float halfHeight = card.Scale * (211f * MathF.Cos(angle) + 150f * MathF.Sin(angle));
+                Assert.True(height + card.LocalY - halfHeight > controlsBottom);
+            }
+        }
     }
 
     [Fact]
@@ -329,12 +375,12 @@ public class PortraitCombatMathTests
         const float hudTopY = 1209f;
 
         PortraitCreatureSlot[] allies = PortraitCombatMath.ComputeAllyStageSlots(
-            playerCount: 1, petCount: 1, hasOrbs: true, stageTopY, hudTopY, twoRows: true);
+            playerCount: 1, petCount: 1, hasOrbs: true, stageTopY, hudTopY, compact: true);
         Assert.Equal(2, allies.Length);
         Assert.All(allies, slot => Assert.InRange(slot.CanvasX, 120f, 395f));
         Assert.True(allies[1].CanvasFeetY > allies[0].CanvasFeetY + 150f);
 
-        PortraitCreatureSlot[] enemies = PortraitCombatMath.ComputeEnemyStageSlots(5, stageTopY, hudTopY, twoRows: true);
+        PortraitCreatureSlot[] enemies = PortraitCombatMath.ComputeEnemyStageSlots(5, stageTopY, hudTopY, compact: true);
         Assert.Equal(5, enemies.Length);
         Assert.Equal(2, enemies.Count(e => e.RowDepth == 0));
         Assert.Equal(3, enemies.Count(e => e.RowDepth == 1));
@@ -359,22 +405,25 @@ public class PortraitCombatMathTests
         Assert.Equal(512f, PortraitCombatMath.EnemyStageLeft(playersHitRight: 300f, alliesHitRight: 452f, minimum: 360f));
         Assert.Equal(360f, PortraitCombatMath.EnemyStageLeft(playersHitRight: 0f, alliesHitRight: 0f, minimum: 360f));
 
-        PortraitCreatureSlot[] lone = PortraitCombatMath.ComputeAllyStageSlots(1, 0, hasOrbs: false, 436f, 1480f, twoRows: false);
+        PortraitCreatureSlot[] lone = PortraitCombatMath.ComputeAllyStageSlots(1, 0, hasOrbs: false, 436f, 1480f, compact: false);
         Assert.Equal(PortraitCombatMath.LonePlayerX, lone[0].CanvasX);
         Assert.True(lone[0].BaseScale >= 1.12f);
     }
 
     [Theory]
-    [InlineData(0, 0, 14f)]
-    [InlineData(1, 1, 118f)]
-    [InlineData(10, 1, 118f)]
-    [InlineData(11, 2, 222f)]
-    [InlineData(30, 2, 222f)]
-    public void DynamicRelicBandShrinksToOneRowUpToTenRelicsAndCapsAtTwoRows(
-        int relicCount,
-        int expectedRows,
-        float expectedHeight)
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(11, 1)]
+    [InlineData(12, 2)]
+    [InlineData(30, 2)]
+    public void RelicBandUsesOnlyOccupiedRowsAndCapsAtTwo(int relicCount, int expectedRows)
     {
+        float expectedHeight = expectedRows switch
+        {
+            0 => PortraitCombatMath.RelicBandTopGap,
+            1 => PortraitCombatMath.RelicBandTopGap + PortraitCombatMath.RelicRowHeight + PortraitCombatMath.RelicBandBottomGap,
+            _ => PortraitCombatMath.MaxRelicBandHeight,
+        };
         Assert.Equal(expectedRows, PortraitCombatMath.RelicRowCount(relicCount));
         Assert.Equal(expectedHeight, PortraitCombatMath.ComputeRelicBandHeight(relicCount));
     }
@@ -382,26 +431,26 @@ public class PortraitCombatMathTests
     [Fact]
     public void StageKeepsAShortFloorGapAndStaggersSingleAndMultiEnemyFights()
     {
-        const float oneRowRelicsTop = 162f + 248f + 118f;
-        const float hudOneRow = 1477f;
-        const float hudTwoRows = 1229f;
+        float oneRowRelicsTop = 162f + 248f + PortraitCombatMath.ComputeRelicBandHeight(1);
+        const float tallHud = 1477f;
+        const float shortHud = 1229f;
 
         // The floor gap under the hand leaves room for the HP bars and powers without empty floor.
-        float feetOne = PortraitCombatMath.ComputeFrontFeetY(hudOneRow, twoRows: false);
-        float feetTwo = PortraitCombatMath.ComputeFrontFeetY(hudTwoRows, twoRows: true);
-        Assert.InRange(hudOneRow - feetOne, 130f, 150f);
-        Assert.InRange(hudTwoRows - feetTwo, 115f, 135f);
+        float feetOne = PortraitCombatMath.ComputeFrontFeetY(tallHud, compact: false);
+        float feetTwo = PortraitCombatMath.ComputeFrontFeetY(shortHud, compact: true);
+        Assert.InRange(tallHud - feetOne, 130f, 150f);
+        Assert.InRange(shortHud - feetTwo, 115f, 135f);
 
-        PortraitCreatureSlot[] solo = PortraitCombatMath.ComputeEnemyStageSlots(1, oneRowRelicsTop, hudOneRow, twoRows: false);
+        PortraitCreatureSlot[] solo = PortraitCombatMath.ComputeEnemyStageSlots(1, oneRowRelicsTop, tallHud, compact: false);
         Assert.True(solo[0].BaseScale >= 1.30f);
         Assert.Equal(1.30f, PortraitCombatMath.FitCreatureScale(solo[0].BaseScale, 400f, 500f, 520f, 650f));
 
-        PortraitCreatureSlot[] pair = PortraitCombatMath.ComputeEnemyStageSlots(2, oneRowRelicsTop, hudOneRow, twoRows: false);
+        PortraitCreatureSlot[] pair = PortraitCombatMath.ComputeEnemyStageSlots(2, oneRowRelicsTop, tallHud, compact: false);
         Assert.True(pair[0].BaseScale >= 1.20f);
         Assert.True(pair[0].CanvasFeetY - pair[1].CanvasFeetY >= 200f);
         Assert.True(pair[1].CanvasFeetY > oneRowRelicsTop + 300f);
 
-        PortraitCreatureSlot[] trio = PortraitCombatMath.ComputeEnemyStageSlots(3, oneRowRelicsTop, hudOneRow, twoRows: false);
+        PortraitCreatureSlot[] trio = PortraitCombatMath.ComputeEnemyStageSlots(3, oneRowRelicsTop, tallHud, compact: false);
         Assert.Equal(1, trio[0].RowDepth);
         Assert.Equal(0, trio[1].RowDepth);
         Assert.Equal(1, trio[2].RowDepth);
@@ -412,37 +461,53 @@ public class PortraitCombatMathTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void TheMiddleOfThreeStandsJustAboveTheIntentsOfTheEnemiesInFront(bool twoRows)
+    public void TheMiddleOfThreeStandsJustAboveTheIntentsOfTheEnemiesInFront(bool compact)
     {
-        float hud = twoRows ? 1209f : 1477f;
+        float hud = compact ? 1209f : 1477f;
         const float intentBand = 118f;
-        PortraitCreatureSlot[] trio = PortraitCombatMath.ComputeEnemyStageSlots(3, 436f, hud, twoRows);
-        PortraitCreatureSlot[] pair = PortraitCombatMath.ComputeEnemyStageSlots(2, 436f, hud, twoRows);
+        PortraitCreatureSlot[] trio = PortraitCombatMath.ComputeEnemyStageSlots(3, 436f, hud, compact);
+        PortraitCreatureSlot[] pair = PortraitCombatMath.ComputeEnemyStageSlots(2, 436f, hud, compact);
         float front = trio[0].CanvasFeetY;
 
         // Behind short slimes its health bar sits just above their intents, lower than the tallest lift.
-        float slime = twoRows ? 60f : 150f;
-        float behindSlimes = PortraitCombatMath.GroundedMiddleFeetY(front, front - slime, 436f, intentBand, twoRows);
+        float slime = compact ? 60f : 150f;
+        float behindSlimes = PortraitCombatMath.GroundedMiddleFeetY(front, front - slime, 436f, intentBand, compact);
         Assert.True(behindSlimes > trio[1].CanvasFeetY);
         Assert.Equal(front - slime - intentBand - PortraitCombatMath.HealthBarDrop, behindSlimes);
 
         // Behind tall ones (the Kin Priest, 260) it stays at the tallest lift; never lower than the back of two.
-        Assert.Equal(trio[1].CanvasFeetY, PortraitCombatMath.GroundedMiddleFeetY(front, front - 260f, 436f, intentBand, twoRows));
-        Assert.Equal(pair[1].CanvasFeetY, PortraitCombatMath.GroundedMiddleFeetY(front, front, 436f, intentBand, twoRows));
+        Assert.Equal(trio[1].CanvasFeetY, PortraitCombatMath.GroundedMiddleFeetY(front, front - 260f, 436f, intentBand, compact));
+        Assert.Equal(pair[1].CanvasFeetY, PortraitCombatMath.GroundedMiddleFeetY(front, front, 436f, intentBand, compact));
     }
 
     [Fact]
     public void FrontEnemiesUnderABackRowGrowOnlyAsFarAsItsHealthBarsAllow()
     {
-        PortraitCreatureSlot[] quad = PortraitCombatMath.ComputeEnemyStageSlots(4, 436f, 1477f, twoRows: false);
+        PortraitCreatureSlot[] quad = PortraitCombatMath.ComputeEnemyStageSlots(4, 436f, 1477f, compact: false);
         float lift = quad[0].CanvasFeetY - quad[1].CanvasFeetY;
-        float grow = PortraitCombatMath.GrowHeightUnderBackRow(lift, 118f, twoRows: false);
+        float grow = PortraitCombatMath.GrowHeightUnderBackRow(lift, 118f, compact: false);
 
         Assert.Equal(lift - 118f - PortraitCombatMath.HealthBarDrop, grow);
         Assert.True(grow < PortraitCombatMath.CreatureGrowHeight(false));
-        // A rat (214 tall at 1.10) is already taller: it keeps its slot's scale. A small slime (102) still grows.
-        Assert.Equal(1.10f, PortraitCombatMath.FitCreatureScale(1.10f, 200f, 214f, 330f, 430f, grow));
+        float rat = PortraitCombatMath.FitCreatureScale(quad[0].BaseScale, 200f, 214f, 330f, 430f, grow);
+        float attackTop = quad[0].CanvasFeetY - 214f * rat - 118f;
+        Assert.True(attackTop >= quad[1].CanvasFeetY + PortraitCombatMath.HealthBarDrop);
         Assert.True(PortraitCombatMath.FitCreatureScale(1.10f, 154f, 102f, 330f, 430f, grow) > 1.10f);
+    }
+
+    [Theory]
+    [InlineData(1920f, 614f)]
+    [InlineData(2339f, 588f)]
+    [InlineData(2352f, 619f)]
+    [InlineData(2339f, 700f)]
+    [InlineData(2348f, 731f)]
+    public void WithTwoHandRowsAndFullRelicsTheRearBarsAreBelowTheFrontAttacks(float height, float stageTop)
+    {
+        var hud = PortraitCombatMath.ComputeHudLayout(height);
+        var slots = PortraitCombatMath.ComputeEnemyStageSlots(5, stageTop, hud.HudTopY, compact: true);
+        float attackBottom = slots[0].CanvasFeetY - 214f * slots[0].BaseScale;
+        Assert.True(attackBottom < slots[1].CanvasFeetY);
+        Assert.True(slots[1].CanvasFeetY + PortraitCombatMath.HealthBarDrop < slots[0].CanvasFeetY);
     }
 
     [Fact]
@@ -503,10 +568,10 @@ public class PortraitCombatMathTests
     [InlineData(4, true)]
     [InlineData(5, true)]
     [InlineData(6, true)]
-    public void EnemyStageSlotsAreStrictlyLeftToRightWithAlternatingFrontBackDepth(int count, bool twoRows)
+    public void EnemyStageSlotsAreStrictlyLeftToRightWithAlternatingFrontBackDepth(int count, bool compact)
     {
         PortraitCreatureSlot[] slots = PortraitCombatMath.ComputeEnemyStageSlots(
-            count, stageTopY: 436f, hudTopY: twoRows ? 1209f : 1477f, twoRows);
+            count, stageTopY: 436f, hudTopY: compact ? 1209f : 1477f, compact);
 
         Assert.Equal(count, slots.Length);
         for (int i = 0; i < count; i++)
@@ -584,13 +649,9 @@ public class PortraitCombatMathTests
     }
 
     [Fact]
-    public void ComputeHudLayoutUsesUnifiedTouchSizedEndTurnScaleInsideCanvas()
+    public void ComputeHudLayoutKeepsEndTurnTouchSizedInsideCanvas()
     {
-        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(2341f, 436f, twoRows: false);
-
-        Assert.Equal(PortraitCombatMath.EndTurnTargetScale, hud.EndTurnScale);
-        Assert.Equal(PortraitCombatMath.PileTargetScale, hud.PileScale);
-        Assert.Equal(PortraitCombatMath.PileTargetScale, hud.ExhaustScale);
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(2341f);
 
         float visualRight = hud.EndTurnShowX + 110f * (1f + hud.EndTurnScale);
         Assert.Equal(SafeAreaCanvas.PortraitWidth - PortraitCombatMath.HudEdgeMargin, visualRight, 0.01f);
@@ -633,7 +694,7 @@ public class PortraitCombatMathTests
     {
         const float canvasHeight = 2341f;
         const float stageTopY = 528f;
-        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows);
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight);
 
         for (int i = 0; i < count; i++)
         {
@@ -661,7 +722,7 @@ public class PortraitCombatMathTests
     {
         const float canvasHeight = 2341f;
         const float stageTopY = 528f;
-        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows: false);
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight);
 
         // Two Nibbit-like intents on the right half of the stage.
         UiRect[] intents = [new(530f, 1020f, 120f, 120f), new(840f, 760f, 120f, 120f)];
@@ -684,12 +745,53 @@ public class PortraitCombatMathTests
         Assert.True(centerX < SafeAreaCanvas.PortraitWidth * 0.5f);
     }
 
+    [Theory]
+    [InlineData(375f, 2339f, 484f, 1162f)]
+    [InlineData(402f, 2348f, 542f, 1150f)]
+    public void ReadingAboveThePlayersBarLeavesTheThreatAndTheHandVisible(
+        float shortEdge, float height, float stageTop, float barTop)
+    {
+        float hud = PortraitCombatMath.ComputeHudLayout(height).HudTopY;
+        UiRect hp = new(30f, barTop, 295f, 40f);
+        UiRect attack = new(531f, 860f, 125f, 120f);
+        var slot = PortraitCombatMath.ComputePortraitReadingCardSlot(-160f, stageTop, hud, height, [attack],
+            readouts: [hp], shortEdgePoints: shortEdge);
+        float halfHeight = slot.Scale * PortraitCombatMath.CardDefaultHeight * 0.5f;
+        float halfWidth = slot.Scale * PortraitCombatMath.CardDefaultWidth * 0.5f;
+        var rect = new UiRect(SafeAreaCanvas.PortraitWidth * 0.5f + slot.LocalX - halfWidth,
+            height + slot.LocalY - halfHeight, 2 * halfWidth, 2 * halfHeight);
+        Assert.True(21f * slot.Scale * shortEdge / SafeAreaCanvas.PortraitWidth >= 11f);
+        Assert.False(rect.Intersects(hp));
+        Assert.False(rect.Intersects(attack));
+        Assert.InRange(rect.Y, stageTop - 0.01f, hud - rect.Height + 0.01f);
+    }
+
+    [Theory]
+    [InlineData(1260f, 744f, 21, 930f)]
+    [InlineData(1081f, 382f, 26, 946f)]
+    public void ReadingOnAShortStageClearsHealthWithoutShrinkingBelowReadingSize(float width, float points, int font, float playerY)
+    {
+        const float height = 1920f;
+        UiRect[] health = [new(110f, playerY, 300f, 66f), new(550f, 944f, 310f, 66f), new(850f, 787f, 320f, 66f)];
+        UiRect[] intents = [new(555f, 603f, 165f, 128f), new(839f, 452f, 130f, 116f)];
+        var slot = PortraitCombatMath.ComputePortraitReadingCardSlot(-180f, 425f, 1080f, height,
+            intents, width, health, points, font);
+        float w = PortraitCombatMath.CardDefaultWidth * slot.Scale;
+        float h = PortraitCombatMath.CardDefaultHeight * slot.Scale;
+        var card = new UiRect((width - w) / 2f + slot.LocalX, height + slot.LocalY - h / 2f, w, h);
+
+        Assert.True(MathF.Round(font * slot.Scale * points / width, 3) >= 11f);
+        Assert.InRange(card.Y, 425f, 1080f - h);
+        foreach (UiRect bar in health) Assert.False(card.Intersects(bar));
+        foreach (UiRect intent in intents) Assert.False(card.Intersects(intent));
+    }
+
     [Fact]
     public void PortraitReadingCardStepsDownScaleToClearTightMultiEnemyIntent()
     {
         const float canvasHeight = 2341f;
         const float stageTopY = 528f;
-        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight, stageTopY, twoRows: true);
+        PortraitHudLayout hud = PortraitCombatMath.ComputeHudLayout(canvasHeight);
 
         // Front-left enemy intent at X=476..580 leaves room for MinReadingCardScale (1.40x -> right edge ~456) but not 1.51x (~491).
         UiRect[] intents = [new(476f, 780f, 104f, 104f), new(690f, 560f, 104f, 104f), new(880f, 780f, 104f, 104f)];

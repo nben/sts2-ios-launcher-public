@@ -16,7 +16,7 @@ from prepare_full_game_xcode import (
     keep_exported_symbols,
     opaque_png,
     startup_arguments,
-    use_app_store_launch_packaging,
+    use_plain_launch_screen_and_opaque_icon,
 )
 
 PROJECT = """/* Begin PBXBuildFile section */
@@ -195,7 +195,7 @@ class AppIconTests(unittest.TestCase):
 
     def test_a_project_without_the_icon_catalog_is_refused(self):
         with self.assertRaises(ValueError):
-            use_app_store_launch_packaging(PROJECT, {})
+            use_plain_launch_screen_and_opaque_icon(PROJECT, {})
 
 
 class InfoPropertyTests(unittest.TestCase):

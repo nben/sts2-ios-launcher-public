@@ -4,11 +4,36 @@ using System.Linq;
 using System.Threading.Tasks;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes;
+using STS2Mobile.Platform;
 
 namespace STS2Mobile.GameHost;
 
 internal static partial class PortraitProof
 {
+    private static async Task CheckDeckControlsAsync(SceneTree tree, Control deck, Control grid, LandscapeSafeBounds safe)
+    {
+        Control[] sorters = PortraitDeckSort.Sorters.Select(name => deck.GetNode<Control>("%" + name)).ToArray();
+        Control toggle = deck.GetNode<Control>("%Upgrades");
+        Rect2[] hits = sorters.Append(toggle).Select(TouchRectOf).ToArray();
+        if (!Separate(hits) || hits.Any(r => !InsideSafe(r, safe) || r.Size.Y < safe.TouchTarget - 1f))
+            throw new InvalidOperationException($"Deck controls overlap, are too small or leave the safe area. {string.Join(", ", hits)}");
+        Control sort = deck.GetNode<Control>("%CardTypeSorter");
+        Rect2 hit = TouchRectOf(sort);
+        await TapAsync(tree, new Vector2(hit.GetCenter().X, hit.Position.Y + 3f));
+        await WaitFramesAsync(tree, 25);
+        string order = ((IList)Field(deck, "_sortingPriority")!)[0]!.ToString()!;
+        if (!order.StartsWith("Type", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Tapping Card Type left the order at {order}.");
+        bool original = grid.Get("IsShowingUpgrades").AsBool();
+        foreach (bool expected in new[] { !original, original })
+        {
+            await TapAsync(tree, CentreOf(toggle));
+            await WaitFramesAsync(tree, 20);
+            if (grid.Get("IsShowingUpgrades").AsBool() != expected)
+                throw new InvalidOperationException("View Upgrades did not change the deck preview.");
+        }
+    }
+
     private static async Task TapDeckSortAsync(SceneTree tree, Control toolbar, string sorter)
     {
         await TapAsync(tree, CentreOf(toolbar.GetNode<Control>("Header/Sort")));
@@ -64,9 +89,9 @@ internal static partial class PortraitProof
             $"columns={columns} whole={initial.Length} header={header} grid={gridRect}");
         var firstCard = (Control)Prop(initial[0], "CardNode")!;
         var firstTitle = firstCard.GetNode<Label>("%TitleLabel");
-        float titlePoints = firstTitle.GetThemeFontSize("font_size") * firstTitle.GetGlobalTransformWithCanvas().Y.Length() *
-            375f / tree.Root.GetVisibleRect().Size.X;
-        Check(titlePoints >= 10.8f, $"thumbnail title={firstTitle.Text} points at 375-wide={titlePoints:F1}");
+        float titlePoints = firstTitle.GetThemeFontSize("font_size") * firstTitle.GetGlobalTransformWithCanvas().Y.Length() /
+            PortraitBands.UnitsPerPoint;
+        Check(titlePoints >= 10.8f, $"thumbnail title={firstTitle.Text} points={titlePoints:F1}");
         await BetweenStepAsync(tree, "deck-browse-grid");
 
         for (int i = 0; i < 6 && !WholeCards().Any(h => CardName(h) == "Bash"); i++)

@@ -135,7 +135,7 @@ static void STS2ShowStopped(void) {
 			return;
 		}
 		sts2_overlay_show("", "The picture stopped",
-						  "The iPhone's graphics stopped taking the game's drawing, so the screen cannot change any more. The run "
+						  "The graphics chip stopped taking the game's drawing, so the screen cannot change any more. The run "
 						  "carries on from its last save when the app is opened again.",
 						  -1, "Close the app");
 	});

@@ -89,14 +89,14 @@ public static class PortraitCombatMath
     /// <summary>The gap kept between every hand card and the canvas's side edges.</summary>
     public const float HandEdgeMargin = 12f;
 
-    /// <summary>Portrait relic strip layout metrics: 10 relics per row, capped at 2 rows.</summary>
     public const float RelicBandTopGap = 14f;
-    public const float RelicRowHeight = 96f;
-    public const float RelicRowSpacing = 8f;
+    public const float RelicRowHeight = 88f;
+    public const int RelicRowSpacing = 6;
     public const float RelicBandBottomGap = 8f;
-    public const int RelicsPerRow = 10;
+    public const int RelicsPerRow = 11;
+    public const float MaxRelicBandHeight = RelicBandTopGap + 2f * RelicRowHeight + RelicRowSpacing + RelicBandBottomGap;
 
-    private const float CanvasHalfWidth = SafeAreaCanvas.PortraitWidth * 0.5f;
+    public static bool UseBottomRow(float canvasHeight) => canvasHeight < 2100f;
 
     public static float ExtraBottomLift(float safeBottomInset) =>
         Math.Max(0f, safeBottomInset - DefaultSafeBottomInset);
@@ -117,8 +117,8 @@ public static class PortraitCombatMath
         return RelicBandTopGap + rows * RelicRowHeight + (rows - 1) * RelicRowSpacing + RelicBandBottomGap;
     }
 
-    public static float ComputeFrontFeetY(float hudTopY, bool twoRows) =>
-        hudTopY - (twoRows ? 122f : 138f);
+    public static float ComputeFrontFeetY(float hudTopY, bool compact) =>
+        hudTopY - (compact ? 122f : 138f);
 
     public static readonly (float R, float G, float B, float A) PlayableHighlightRgba = (0f, 244f / 255f, 252f / 255f, 0.98f);
     public static readonly (float R, float G, float B, float A) UnaffordableCostRgba = (1f, 82f / 255f, 82f / 255f, 1f);
@@ -226,8 +226,8 @@ public static class PortraitCombatMath
     }
 
     /// <summary>The farthest a card's centre may sit from the canvas centre and still keep the edge margin on both sides.</summary>
-    public static float MaxHandCenterOffset(float scale, float angleDegrees) =>
-        Math.Max(0f, CanvasHalfWidth - HandEdgeMargin - HandSlotHalfExtent(scale, angleDegrees));
+    public static float MaxHandCenterOffset(float scale, float angleDegrees, float canvasWidth = SafeAreaCanvas.PortraitWidth) =>
+        Math.Max(0f, canvasWidth * 0.5f - HandEdgeMargin - HandSlotHalfExtent(scale, angleDegrees));
 
     public static PortraitCardSlot ComputeHandCardSlot(
         int count,
@@ -236,9 +236,12 @@ public static class PortraitCombatMath
         bool playable,
         bool handDisabled,
         bool? forceTwoRows = null,
-        float extraBottomLift = 0f)
+        float extraBottomLift = 0f,
+        float canvasWidth = SafeAreaCanvas.PortraitWidth,
+        float canvasHeight = SafeAreaCanvas.MaxPortraitHeight)
     {
         float lift = Math.Max(0f, extraBottomLift);
+        bool bottomRow = UseBottomRow(canvasHeight);
         if (count <= 0)
             return new PortraitCardSlot(0f, -448f - lift, SingleRowCardScale, 0f, 0);
 
@@ -249,10 +252,11 @@ public static class PortraitCombatMath
         {
             float t = count <= 1 ? 0f : (safeIndex - (count - 1) * 0.5f) / ((count - 1) * 0.5f);
             float maxHalfSpan = Math.Min(
-                Math.Min(368f, (count - 1) * 145f),
-                MaxHandCenterOffset(SingleRowCardScale, SingleRowOuterAngleDegrees));
+                (count - 1) * 145f,
+                MaxHandCenterOffset(SingleRowCardScale, SingleRowOuterAngleDegrees, canvasWidth));
             float x = t * maxHalfSpan;
             float y = (playable ? -468f : -448f) + t * t * 16f - lift;
+            if (bottomRow) y -= playable ? 18f : 28f;
             float scale = SingleRowCardScale;
             float angle = t * SingleRowOuterAngleDegrees;
 
@@ -268,7 +272,7 @@ public static class PortraitCombatMath
                 }
             }
 
-            float limit = MaxHandCenterOffset(scale, angle);
+            float limit = MaxHandCenterOffset(scale, angle, canvasWidth);
             return new PortraitCardSlot(Math.Clamp(x, -limit, limit), y, scale, angle, 0);
         }
 
@@ -277,9 +281,11 @@ public static class PortraitCombatMath
         int rowCount = rowIndex == 0 ? split.BackRowCount : split.FrontRowCount;
 
         float rowT = rowCount <= 1 ? 0f : (col - (rowCount - 1) * 0.5f) / ((rowCount - 1) * 0.5f);
-        float rowHalfSpan = Math.Min(Math.Min(396f, (rowCount - 1) * 124f), MaxHandCenterOffset(TwoRowCardScale, 4.2f));
+        float rowHalfSpan = Math.Min((rowCount - 1) * 124f, MaxHandCenterOffset(TwoRowCardScale, 4.2f, canvasWidth));
         float rowX = rowT * rowHalfSpan;
-        float baseY = (rowIndex == 0 ? -782f : -422f) - lift;
+        float back = bottomRow ? -622f : -698f;
+        float front = bottomRow ? -456f : -422f;
+        float baseY = (rowIndex == 0 ? back : front) - lift;
         float rowY = baseY + rowT * rowT * 16f;
         float rowScale = TwoRowCardScale;
         float rowAngle = rowT * 4.2f;
@@ -291,109 +297,103 @@ public static class PortraitCombatMath
             rowY = baseY - 46f - (handDisabled ? 100f : 0f);
         }
 
-        float rowLimit = MaxHandCenterOffset(rowScale, rowAngle);
+        float rowLimit = MaxHandCenterOffset(rowScale, rowAngle, canvasWidth);
         return new PortraitCardSlot(Math.Clamp(rowX, -rowLimit, rowLimit), rowY, rowScale, rowAngle, rowIndex);
     }
 
-    /// <summary>
-    /// Computes the <c>CardHolderContainer</c>-local slot for a tap-raised portrait hand card sized for reading its rules.
-    /// Places the card between <paramref name="stageTopY"/> and <paramref name="hudTopY"/> (above the HUD bar and resting
-    /// hand, so every neighbour card stays tappable), moving sideways or vertically within that band to avoid every
-    /// rect in <paramref name="avoid"/> (enemy intents in canvas coordinates).
-    /// </summary>
     public static PortraitCardSlot ComputePortraitReadingCardSlot(
         float raisedLocalX,
         float stageTopY,
         float hudTopY,
         float canvasHeight,
-        IReadOnlyList<UiRect> avoid)
+        IReadOnlyList<UiRect> avoid,
+        float canvasWidth = SafeAreaCanvas.PortraitWidth,
+        IReadOnlyList<UiRect>? readouts = null,
+        float shortEdgePoints = LandscapeLayoutMath.PhoneBaselineShortEdgePoints,
+        int rulesFontSize = 21)
     {
         float ch = Math.Max(canvasHeight, SafeAreaCanvas.MinPortraitHeight);
-        // stageTopY already includes RelicBandBottomGap (8) and hudTopY sits 8 units above Energy / 27 above End Turn.
         float minTop = stageTopY;
         float maxBottom = Math.Max(minTop + 120f, hudTopY);
-        float availH = maxBottom - minTop;
-        float maxScale = Math.Min(ReadingCardScale, availH / CardDefaultHeight);
+        if (UseBottomRow(ch))
+            maxBottom = Math.Max(maxBottom, Math.Min(minTop + ReadingCardScale * CardDefaultHeight, ch - 490f));
+        var area = new UiRect(ReadingCardEdgeMargin, minTop, canvasWidth - 2f * ReadingCardEdgeMargin, maxBottom - minTop);
+        float points = shortEdgePoints > 0f ? shortEdgePoints : LandscapeLayoutMath.PhoneBaselineShortEdgePoints;
+        float readableScale = LandscapeLayoutMath.MinReadableFontPoints * canvasWidth / (rulesFontSize * points);
+        return PlaceReadingCard(raisedLocalX, canvasWidth, ch, area, ReadingCardScale, avoid, readouts, readableScale);
+    }
 
-        if (TryPlacePortraitReadingCard(raisedLocalX, minTop, maxBottom, maxScale, avoid, out float bestX, out float bestBottom))
+    internal static PortraitCardSlot PlaceReadingCard(
+        float raisedLocalX,
+        float canvasWidth,
+        float canvasHeight,
+        UiRect area,
+        float targetScale,
+        IReadOnlyList<UiRect> intents,
+        IReadOnlyList<UiRect>? readouts,
+        float readableScale = ReadingCardScale)
+    {
+        float center = canvasWidth * 0.5f;
+        float maxScale = Math.Min(targetScale, area.Height / CardDefaultHeight);
+        float minScale = Math.Min(maxScale, MinReadingCardScale);
+        float compactFloor = UseBottomRow(canvasHeight) ? Math.Clamp(readableScale, 1f, MinReadingCardScale) : MinReadingCardScale;
+        int steps = compactFloor < minScale ? 6 : 3;
+        IReadOnlyList<UiRect> all = readouts is { Count: > 0 } ? [.. intents, .. readouts] : intents;
+        PortraitCardSlot fallback = default;
+        float leastCovered = float.PositiveInfinity;
+        for (int step = 0; step <= steps; step++)
         {
-            return new PortraitCardSlot(
-                bestX - CanvasHalfWidth,
-                bestBottom - CardDefaultHeight * maxScale * 0.5f - ch,
-                maxScale,
-                0f,
-                0);
-        }
-
-        if (maxScale > MinReadingCardScale + 0.01f)
-        {
-            const int steps = 3;
-            for (int s = 1; s <= steps; s++)
+            float scale = step <= 3 ? Lerp(maxScale, minScale, step / 3f) : Lerp(minScale, compactFloor, (step - 3) / 3f);
+            if (float.IsFinite(leastCovered) && scale < readableScale) break;
+            var (x, bottom, intentsClear, covered) = ReadingCardPosition(center + raisedLocalX, area, scale, all, intents.Count);
+            var slot = new PortraitCardSlot(x - center, bottom - CardDefaultHeight * scale * 0.5f - canvasHeight, scale, 0f, 0);
+            if (intentsClear && covered == 0f) return slot;
+            if (step == 0) fallback = slot;
+            if (intentsClear && covered < leastCovered)
             {
-                float tryScale = Lerp(maxScale, MinReadingCardScale, (float)s / steps);
-                if (TryPlacePortraitReadingCard(raisedLocalX, minTop, maxBottom, tryScale, avoid, out float clearX, out float clearBottom))
-                {
-                    return new PortraitCardSlot(
-                        clearX - CanvasHalfWidth,
-                        clearBottom - CardDefaultHeight * tryScale * 0.5f - ch,
-                        tryScale,
-                        0f,
-                        0);
-                }
+                leastCovered = covered;
+                fallback = slot;
             }
+            if (maxScale == minScale && steps == 3) break;
         }
-
-        return new PortraitCardSlot(
-            bestX - CanvasHalfWidth,
-            bestBottom - CardDefaultHeight * maxScale * 0.5f - ch,
-            maxScale,
-            0f,
-            0);
+        return fallback;
     }
 
     public static float TargetedAttackLift(float upwardDrag) => Math.Clamp(upwardDrag * 0.5f, 0f, 60f);
 
-    private static bool TryPlacePortraitReadingCard(
-        float raisedLocalX,
-        float minTop,
-        float maxBottom,
+    private static (float X, float Bottom, bool IntentsClear, float CoveredReadouts) ReadingCardPosition(
+        float proposedX,
+        UiRect area,
         float scale,
         IReadOnlyList<UiRect> avoid,
-        out float bestX,
-        out float bestBottom)
+        int intentCount)
     {
         const float gap = 6f;
+        float minTop = area.Y, maxBottom = area.Bottom;
         float cardH = CardDefaultHeight * scale;
         float leftHalf = (CardDefaultWidth * 0.5f + ReadingCardCostBadgeOverhang) * scale;
         float rightHalf = CardDefaultWidth * 0.5f * scale;
-        float minX = ReadingCardEdgeMargin + leftHalf;
-        float maxX = Math.Max(minX, SafeAreaCanvas.PortraitWidth - ReadingCardEdgeMargin - rightHalf);
-        float wantedX = Math.Clamp(CanvasHalfWidth + raisedLocalX, minX, maxX);
+        float minX = area.X + leftHalf;
+        float maxX = Math.Max(minX, area.Right - rightHalf);
+        float wantedX = Math.Clamp(proposedX, minX, maxX);
 
-        float OverlapAt(float cx, float bottom)
+        (float Intents, float Readouts, float Distance) Score(float cx, float bottom)
         {
-            float top = bottom - cardH;
-            float left = cx - leftHalf;
-            float right = cx + rightHalf;
-            float total = 0f;
+            var card = new UiRect(cx - leftHalf, bottom - cardH, leftHalf + rightHalf, cardH);
+            float intents = 0f, readouts = 0f;
             for (int i = 0; i < avoid.Count; i++)
             {
-                UiRect r = avoid[i];
-                float ox = Math.Min(right, r.Right) - Math.Max(left, r.X);
-                if (ox <= 0f) continue;
-                float oy = Math.Min(bottom, r.Bottom) - Math.Max(top, r.Y);
-                if (oy > 0f) total += ox * oy;
+                float overlap = card.IntersectionArea(avoid[i]);
+                if (i < intentCount) intents += overlap;
+                else readouts += overlap;
             }
-            return total;
+            return (intents, readouts, Math.Abs(cx - wantedX) + 4f * Math.Abs(maxBottom - bottom));
         }
 
-        float wantedOverlap = OverlapAt(wantedX, maxBottom);
-        if (wantedOverlap <= 0f)
-        {
-            bestX = wantedX;
-            bestBottom = maxBottom;
-            return true;
-        }
+        float bestX = wantedX;
+        float bestBottom = maxBottom;
+        var best = Score(wantedX, maxBottom);
+        if (best.Intents == 0f && best.Readouts == 0f) return (bestX, bestBottom, true, 0f);
 
         var xCandidates = new List<float>(avoid.Count * 2 + 3) { wantedX, minX, maxX };
         var bCandidates = new List<float>(avoid.Count * 2 + 2) { maxBottom, minTop + cardH };
@@ -411,88 +411,59 @@ public static class PortraitCombatMath
             if (below - cardH >= minTop && below <= maxBottom) bCandidates.Add(below);
         }
 
-        bool foundClear = false;
-        bestX = wantedX;
-        bestBottom = maxBottom;
-        float bestOverlap = wantedOverlap;
-        float bestClearScore = float.MaxValue;
-        float bestFallbackDist = float.MaxValue;
-
-        for (int bi = 0; bi < bCandidates.Count; bi++)
+        foreach (float b in bCandidates)
         {
-            float b = bCandidates[bi];
-            if (b - cardH < minTop - 0.5f || b > maxBottom + 0.5f)
-                continue;
-            float dy = MathF.Abs(maxBottom - b);
-            for (int xi = 0; xi < xCandidates.Count; xi++)
+            if (b - cardH < minTop - 0.5f || b > maxBottom + 0.5f) continue;
+            foreach (float cx in xCandidates)
             {
-                float cx = xCandidates[xi];
-                float ov = OverlapAt(cx, b);
-                float dx = MathF.Abs(cx - wantedX);
-                if (ov <= 0f)
-                {
-                    float score = dy * 4f + dx;
-                    if (!foundClear || score < bestClearScore)
-                    {
-                        foundClear = true;
-                        bestClearScore = score;
-                        bestX = cx;
-                        bestBottom = b;
-                    }
-                }
-                else if (!foundClear)
-                {
-                    float dist = dy * 2f + dx;
-                    if (ov < bestOverlap - 1f || (MathF.Abs(ov - bestOverlap) <= 1f && dist < bestFallbackDist))
-                    {
-                        bestOverlap = ov;
-                        bestFallbackDist = dist;
-                        bestX = cx;
-                        bestBottom = b;
-                    }
-                }
+                var score = Score(cx, b);
+                if (score.CompareTo(best) >= 0) continue;
+                best = score;
+                bestX = cx;
+                bestBottom = b;
             }
         }
-
-        return foundClear;
+        return (bestX, bestBottom, best.Intents == 0f, best.Readouts);
     }
 
     public static PortraitHudLayout ComputeHudLayout(
         float canvasHeight,
-        float stageTopY,
-        bool twoRows,
         bool hasStarCounter = false,
-        float safeBottomInset = 0f)
+        float safeBottomInset = 0f,
+        float canvasWidth = SafeAreaCanvas.PortraitWidth)
     {
         float ch = Math.Max(canvasHeight, SafeAreaCanvas.MinPortraitHeight);
         float extraLift = ExtraBottomLift(safeBottomInset);
-        float minHudTop = stageTopY + 560f;
-        float hudTopY = Math.Max(minHudTop, ch - (twoRows ? 1112f : 864f) - extraLift);
-
-        float exhaustLeft = hasStarCounter ? 292f : 198f;
+        bool bottomRow = UseBottomRow(ch);
+        bool narrow = bottomRow && canvasWidth < 1260f;
+        // Reserve both rows even while the hand is short so drawing or playing a card cannot move the targets.
+        float hudTopY = ch - (bottomRow ? 840f : 1036f) - extraLift;
         float bottomClearance = Math.Max(safeBottomInset, DefaultSafeBottomInset) + PileBottomMarginAboveSafe;
         float pileVisHalf = 40f * PileTargetScale;
         float pileY = ch - bottomClearance - 40f - pileVisHalf;
-        float drawShowX = PileSideEdgeMargin + pileVisHalf - 40f;
-        float discardShowX = SafeAreaCanvas.PortraitWidth - PileSideEdgeMargin - pileVisHalf - 40f;
+        float margin = narrow ? 8f : PileSideEdgeMargin;
+        float drawShowX = margin + pileVisHalf - 40f;
+        float discardShowX = canvasWidth - margin - pileVisHalf - 40f;
 
-        float endTurnShowX = SafeAreaCanvas.PortraitWidth - HudEdgeMargin - 110f * (1f + EndTurnTargetScale);
+        float controlsTop = bottomRow ? ch - bottomClearance - 144f : hudTopY;
+        float side = bottomRow ? margin + 2f * pileVisHalf : 0f;
+        float endTurnShowX = canvasWidth - side - HudEdgeMargin - 110f * (1f + EndTurnTargetScale);
 
         return new PortraitHudLayout(
             HudTopY: hudTopY,
-            EnergyContainerX: 36f,
-            EnergyContainerY: hudTopY + 8f,
-            EnergyScale: 1.12f,
-            StarX: 152f,
-            StarY: hudTopY + 12f,
+            EnergyContainerX: side + (narrow ? 6f : 36f),
+            EnergyContainerY: controlsTop + 8f,
+            EnergyScale: narrow ? 1f : 1.12f,
+            StarX: side + (narrow ? 114f : 152f),
+            StarY: controlsTop + 12f,
             StarScale: 0.88f,
-            ExhaustShowX: exhaustLeft,
-            ExhaustShowY: hudTopY + 28f,
+            ExhaustShowX: side + (narrow ? (hasStarCounter ? 225f : 166f) : (hasStarCounter ? 292f : 198f)),
+            ExhaustShowY: controlsTop + 28f,
             ExhaustHideX: -180f,
             ExhaustScale: PileTargetScale,
             EndTurnShowX: endTurnShowX,
-            EndTurnShowY: hudTopY + 27f,
-            EndTurnHideX: 1130f,
+            EndTurnShowY: controlsTop + 27f,
+            EndTurnHideX: canvasWidth + 50f,
             EndTurnScale: EndTurnTargetScale,
             DrawShowX: drawShowX,
             DrawShowY: pileY,
@@ -500,7 +471,7 @@ public static class PortraitCombatMath
             DrawHideY: ch + 40f,
             DiscardShowX: discardShowX,
             DiscardShowY: pileY,
-            DiscardHideX: 1160f,
+            DiscardHideX: canvasWidth + 80f,
             DiscardHideY: ch + 40f,
             PileScale: PileTargetScale);
     }
@@ -511,7 +482,7 @@ public static class PortraitCombatMath
         bool hasOrbs,
         float stageTopY,
         float hudTopY,
-        bool twoRows)
+        bool compact)
     {
         int pCount = Math.Max(0, playerCount);
         int pets = Math.Max(0, petCount);
@@ -519,26 +490,26 @@ public static class PortraitCombatMath
         if (slots.Length == 0)
             return slots;
 
-        float frontFeetY = ComputeFrontFeetY(hudTopY, twoRows);
-        float upperFeetY = Math.Max(stageTopY + 320f, frontFeetY - (twoRows ? 210f : 250f));
+        float frontFeetY = ComputeFrontFeetY(hudTopY, compact);
+        float upperFeetY = Math.Max(stageTopY + 320f, frontFeetY - (compact ? 210f : 250f));
 
         if (pCount == 1 && pets == 0)
         {
             // The lone player stays near the left edge, so the enemies get the rest of the width.
             float feetY = frontFeetY - (hasOrbs ? 10f : 20f);
-            slots[0] = new PortraitCreatureSlot(LonePlayerX, feetY, twoRows ? 1.00f : 1.16f, 1);
+            slots[0] = new PortraitCreatureSlot(LonePlayerX, feetY, compact ? 1.00f : 1.16f, 1);
             return slots;
         }
 
         if (pCount == 1 && pets >= 1)
         {
             // Stack hero upper-left and pets (such as Osty) below-right inside the left ally column (X <= 395).
-            slots[0] = new PortraitCreatureSlot(154f, upperFeetY, twoRows ? 0.92f : 1.02f, 0);
+            slots[0] = new PortraitCreatureSlot(154f, upperFeetY, compact ? 0.92f : 1.02f, 0);
             for (int i = 0; i < pets; i++)
             {
                 float petX = i == 0 ? 326f : Math.Max(126f, 326f - i * 165f);
                 float petY = frontFeetY + 4f + (i > 1 ? -110f : 0f);
-                slots[1 + i] = new PortraitCreatureSlot(petX, petY, i == 0 ? (twoRows ? 0.88f : 0.98f) : 0.82f, 1);
+                slots[1 + i] = new PortraitCreatureSlot(petX, petY, i == 0 ? (compact ? 0.88f : 0.98f) : 0.82f, 1);
             }
             return slots;
         }
@@ -557,7 +528,7 @@ public static class PortraitCombatMath
             float maxX = back ? 330f : 350f;
             float x = rowLen <= 1 ? (minX + maxX) * 0.5f : Lerp(minX, maxX, t);
             float y = back ? upperFeetY : frontFeetY;
-            slots[i] = new PortraitCreatureSlot(x, y, twoRows ? 0.84f : 0.94f, back ? 0 : 1);
+            slots[i] = new PortraitCreatureSlot(x, y, compact ? 0.84f : 0.94f, back ? 0 : 1);
         }
 
         return slots;
@@ -567,44 +538,45 @@ public static class PortraitCombatMath
         int enemyCount,
         float stageTopY,
         float hudTopY,
-        bool twoRows)
+        bool compact)
     {
         int count = Math.Max(0, enemyCount);
         var slots = new PortraitCreatureSlot[count];
         if (count == 0)
             return slots;
 
-        float frontFeetY = ComputeFrontFeetY(hudTopY, twoRows);
-        float backFeetY = Math.Max(stageTopY + 300f, frontFeetY - (twoRows ? 255f : 350f));
+        float frontFeetY = ComputeFrontFeetY(hudTopY, compact);
 
         if (count == 1)
         {
-            slots[0] = new PortraitCreatureSlot(755f, frontFeetY - 12f, twoRows ? 1.18f : 1.38f, 1);
+            slots[0] = new PortraitCreatureSlot(755f, frontFeetY - 12f, compact ? 1.18f : 1.38f, 1);
             return slots;
         }
 
         if (count == 2)
         {
-            float rearFeetY = Math.Max(stageTopY + 310f, frontFeetY - (twoRows ? 170f : 240f));
-            slots[0] = new PortraitCreatureSlot(590f, frontFeetY - 4f, twoRows ? 1.06f : 1.24f, 1);
-            slots[1] = new PortraitCreatureSlot(900f, rearFeetY, twoRows ? 1.00f : 1.18f, 0);
+            float rearFeetY = Math.Max(stageTopY + 310f, frontFeetY - (compact ? 170f : 240f));
+            slots[0] = new PortraitCreatureSlot(590f, frontFeetY - 4f, compact ? 1.06f : 1.24f, 1);
+            slots[1] = new PortraitCreatureSlot(900f, rearFeetY, compact ? 1.00f : 1.18f, 0);
             return slots;
         }
 
         if (count == 3)
         {
-            slots[0] = new PortraitCreatureSlot(525f, frontFeetY, twoRows ? 1.00f : 1.16f, 1);
-            // As high as it may stand: GroundedMiddleFeetY lowers it once the enemies in front are measured.
-            float rearFeetY = Math.Max(stageTopY + 265f, frontFeetY - MiddleOfThreeMaxLift(twoRows));
-            slots[1] = new PortraitCreatureSlot(740f, rearFeetY, twoRows ? 0.96f : 1.12f, 0);
-            slots[2] = new PortraitCreatureSlot(935f, frontFeetY - 14f, twoRows ? 1.00f : 1.16f, 1);
+            slots[0] = new PortraitCreatureSlot(525f, frontFeetY, compact ? 1.00f : 1.16f, 1);
+            float rearFeetY = HighestMiddleFeetY(frontFeetY, stageTopY, compact);
+            slots[1] = new PortraitCreatureSlot(740f, rearFeetY, compact ? 0.96f : 1.12f, 0);
+            slots[2] = new PortraitCreatureSlot(935f, frontFeetY - 14f, compact ? 1.00f : 1.16f, 1);
             return slots;
         }
 
+        // A rear bar can sit above the front attacks or below them. Avoid the gap between those positions.
+        float lift = frontFeetY - (stageTopY + 300f);
+        float backFeetY = frontFeetY - Math.Min(lift, lift >= 350f ? 418f : 174f);
         if (count == 4)
         {
-            float frontScale = twoRows ? 0.96f : 1.10f;
-            float backScale = twoRows ? 0.92f : 1.06f;
+            float frontScale = compact ? 0.96f : 1.10f;
+            float backScale = compact ? 0.92f : 1.06f;
             slots[0] = new PortraitCreatureSlot(505f, frontFeetY, frontScale, 1);
             slots[1] = new PortraitCreatureSlot(645f, backFeetY, backScale, 0);
             slots[2] = new PortraitCreatureSlot(815f, frontFeetY, frontScale, 1);
@@ -614,8 +586,8 @@ public static class PortraitCombatMath
 
         if (count == 5)
         {
-            float frontScale = twoRows ? 0.90f : 1.04f;
-            float backScale = twoRows ? 0.86f : 1.00f;
+            float frontScale = compact ? 0.90f : 1.04f;
+            float backScale = compact ? 0.86f : 1.00f;
             slots[0] = new PortraitCreatureSlot(490f, frontFeetY, frontScale, 1);
             slots[1] = new PortraitCreatureSlot(602f, backFeetY, backScale, 0);
             slots[2] = new PortraitCreatureSlot(715f, frontFeetY, frontScale, 1);
@@ -625,8 +597,8 @@ public static class PortraitCombatMath
         }
 
         // 6+ enemies: strictly left-to-right alternating front/back stagger matching desktop PositionEnemies parity.
-        float largeFrontScale = twoRows ? 0.90f : 1.04f;
-        float largeBackScale = twoRows ? 0.86f : 1.00f;
+        float largeFrontScale = compact ? 0.90f : 1.04f;
+        float largeBackScale = compact ? 0.86f : 1.00f;
         for (int i = 0; i < count; i++)
         {
             float t = (float)i / (count - 1);
@@ -642,9 +614,14 @@ public static class PortraitCombatMath
         return slots;
     }
 
-    private static float MiddleOfThreeMaxLift(bool twoRows) => twoRows ? 275f : 405f;
+    private static float HighestMiddleFeetY(float frontFeetY, float stageTopY, bool compact)
+    {
+        // With two full relic rows, leave room for the rear powers above the front order badges.
+        float top = Math.Clamp(frontFeetY - 110f, stageTopY + 236f, stageTopY + 265f);
+        return Math.Max(top, frontFeetY - (compact ? 275f : 405f));
+    }
 
-    private static float MiddleOfThreeMinLift(bool twoRows) => twoRows ? 170f : 240f;
+    private static float MiddleOfThreeMinLift(bool compact) => compact ? 170f : 240f;
 
     /// <summary>How far below an enemy's feet its health bar reaches.</summary>
     public const float HealthBarDrop = 40f;
@@ -655,11 +632,11 @@ public static class PortraitCombatMath
     /// <see cref="ComputeEnemyStageSlots"/> puts it. Behind short enemies it stays near the floor; behind tall ones it
     /// keeps clear of their intents.
     /// </summary>
-    public static float GroundedMiddleFeetY(float frontFeetY, float frontHeadTopY, float stageTopY, float intentBandHeight, bool twoRows)
+    public static float GroundedMiddleFeetY(float frontFeetY, float frontHeadTopY, float stageTopY, float intentBandHeight, bool compact)
     {
         float clear = frontHeadTopY - intentBandHeight - HealthBarDrop;
-        float feetY = Math.Clamp(clear, frontFeetY - MiddleOfThreeMaxLift(twoRows), frontFeetY - MiddleOfThreeMinLift(twoRows));
-        return Math.Max(stageTopY + 265f, feetY);
+        float feetY = Math.Min(clear, frontFeetY - MiddleOfThreeMinLift(compact));
+        return Math.Max(HighestMiddleFeetY(frontFeetY, stageTopY, compact), feetY);
     }
 
     /// <summary>
@@ -895,15 +872,15 @@ public static class PortraitCombatMath
     /// How tall a short creature is drawn at most by <see cref="FitCreatureScale"/>'s growth: about the player's height, so
     /// small critters keep their size against the player while filling more of the stage.
     /// </summary>
-    public static float CreatureGrowHeight(bool twoRows) => twoRows ? 260f : 300f;
+    public static float CreatureGrowHeight(bool compact) => compact ? 260f : 300f;
 
     /// <summary>
     /// How tall short enemies grow in a group with a back row standing <paramref name="backRowLift"/> above the front (four
     /// or more): a front enemy's intents must stay under the back row's health bars, and one in the back is not drawn
     /// larger than the same creature in front.
     /// </summary>
-    public static float GrowHeightUnderBackRow(float backRowLift, float intentBandHeight, bool twoRows) =>
-        Math.Min(CreatureGrowHeight(twoRows), backRowLift - intentBandHeight - HealthBarDrop);
+    public static float GrowHeightUnderBackRow(float backRowLift, float intentBandHeight, bool compact) =>
+        Math.Min(CreatureGrowHeight(compact), backRowLift - intentBandHeight - HealthBarDrop);
 
     /// <summary>The most a short creature grows past its slot's scale.</summary>
     public const float MaxCreatureGrow = 1.30f;

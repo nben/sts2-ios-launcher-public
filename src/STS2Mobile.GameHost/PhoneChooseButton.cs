@@ -66,7 +66,7 @@ internal static class PhoneChooseButton
     }
 
     /// <summary>"Choose" in English; in other languages the game's own word for selecting (Settings, Input).</summary>
-    private static string Text()
+    public static string Text()
     {
         try
         {

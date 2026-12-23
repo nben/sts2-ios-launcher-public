@@ -41,8 +41,7 @@ internal static partial class PortraitSubmenuLayout
     private const float BestiaryPanelRestX = 242f;
 
     // The lower part has two columns: the stats or moves panel, the back button and the mode button at the left (340
-    // wide), the list at the right. The panel is drawn 1.1 times as large, or smaller when it would not fit the column
-    // above the back button; 450 units of height are kept for it (the stats are about 370 tall at 1.1, six moves 414).
+    // wide), the list at the right. The panel shrinks when it would not fit above the mode button.
     private const float BestiaryLeftColumn = 340f;
     private const float BestiaryInset = 8f;
     private const float BestiaryPanelScale = 1.1f;
@@ -53,13 +52,9 @@ internal static partial class PortraitSubmenuLayout
     // points.
     private const float BestiaryModeHeight = 88f;
 
-    // The list: entries 88 units tall (36 on the desktop; 44.6 points), the whole width of the column a touch target.
-    private const float BestiaryEntryHeight = 88f;
-    // The game puts its selection arrow (36 tall) at an entry's position plus (-42, 119) in the list's margin container,
-    // made for a list 120 units down in it and entries 36 tall. A top margin of 119 + 18 - 44 = 93 centres the arrow on an
-    // 88 unit entry. The scroll's top padding then lifts that margin above the clipped area but for 8 units.
+    private const float BestiaryEntryHeight = 92f;
+    // The game's tween adds this offset to the row position, ignoring the margin above the list.
     private static readonly Vector2 BestiaryArrowOffset = new(-42f, 119f);
-    private const float BestiaryListTopMargin = 93f;
     // The arrow stands 42 to 6 units left of the list: the list starts 46 units into the column, inside the clip.
     private const float BestiaryArrowRoom = 46f;
     private const float BestiaryScrollbarWidth = 48f;
@@ -101,11 +96,7 @@ internal static partial class PortraitSubmenuLayout
                 BestiaryDialogueSize.X, BestiaryDialogueSize.Y, scale, BestiaryTweenRunning(screen, "_dialogueTween"), capture);
         }
 
-        // The filters first, so the stats panel's size below already holds them.
-        if (screen.GetNodeOrNull<Control>("StatsContainer/VBoxContainer/PoolFilters") is { } filters)
-            foreach (Node child in filters.GetChildren())
-                if (child is Control filter && !filter.IsQueuedForDeletion())
-                    BestiaryMinSize(filter, new Vector2(BestiaryFilterSize, BestiaryFilterSize), capture);
+        SizeBestiaryFilters(screen, BestiaryFilterSize, capture);
 
         // The mode button stands over the back button, whose place is the window's (its _showPos, on the canvas): on a
         // screen drawn larger it sits lower than the 354 units the corner buttons use.
@@ -113,6 +104,7 @@ internal static partial class PortraitSubmenuLayout
         float modeTop = backTop - Gap - BestiaryModeHeight;
         bool sliding = BestiaryTweenRunning(screen, "_tween");
         float panelBottom = modeTop - Gap;
+        SizeBestiaryMoves(screen, MathF.Ceiling(BestiaryEntryHeight / BestiaryPanelScale), (panelBottom - lowerTop) / BestiaryPanelScale, capture);
         LayoutBestiaryPanel(screen.GetNodeOrNull<Control>("StatsContainer"), lowerTop, panelBottom, sliding, capture);
         LayoutBestiaryPanel(screen.GetNodeOrNull<Control>("MoveContainer"), lowerTop, panelBottom, sliding, capture);
 
@@ -188,7 +180,7 @@ internal static partial class PortraitSubmenuLayout
         BestiaryMinSize(sidebar, Vector2.Zero, capture);
         Place(sidebar, x, y, width, height, capture);
         SetKept(sidebar, "clip_contents", true);
-        SetKept(sidebar, "_paddingTop", BestiaryInset - BestiaryListTopMargin);
+        SetKept(sidebar, "_paddingTop", BestiaryInset - BestiaryTopMargin(BestiaryEntryHeight));
         Place(sidebar.GetNodeOrNull<Control>("Scrollbar"), width - BestiaryScrollbarWidth - 2f, BestiaryInset, BestiaryScrollbarWidth,
             Math.Max(100f, height - 2f * BestiaryInset), capture);
 
@@ -199,15 +191,43 @@ internal static partial class PortraitSubmenuLayout
             capture(content);
             if (MathF.Abs(content.OffsetLeft - BestiaryArrowRoom) > 0.5f) content.OffsetLeft = BestiaryArrowRoom;
             if (MathF.Abs(content.OffsetRight + right) > 0.5f) content.OffsetRight = -right;
-            BestiaryConstant(content, "margin_top", (int)BestiaryListTopMargin);
             BestiaryConstant(content, "margin_bottom", (int)Gap);
         }
 
         if (sidebar.GetNodeOrNull<Control>("Content/BestiaryList") is not { } list) return;
         BestiaryMinSize(list, new Vector2(Math.Max(280f, width - BestiaryArrowRoom - right), 0f), capture);
+        SizeBestiaryEntries(screen, sidebar, list, BestiaryEntryHeight, capture);
+    }
+
+    private static int BestiaryTopMargin(float rowHeight) => (int)MathF.Round(BestiaryArrowOffset.Y + (36f - rowHeight) / 2f);
+
+    internal static void SizeBestiaryFilters(Control screen, float size, Action<Control> capture)
+    {
+        if (screen.GetNodeOrNull<Control>("StatsContainer/VBoxContainer/PoolFilters") is not { } filters) return;
+        foreach (Node child in filters.GetChildren())
+            if (child is Control filter && !filter.IsQueuedForDeletion())
+                BestiaryMinSize(filter, new Vector2(size, size), capture);
+    }
+
+    internal static void SizeBestiaryMoves(Control screen, float target, float available, Action<Control> capture)
+    {
+        if (screen.GetNodeOrNull<Control>("MoveContainer/VBoxContainer/MoveList") is not { } moves ||
+            !moves.IsVisibleInTree() || moves.GetChildCount() == 0) return;
+        float header = ((Control)moves.GetParent()).GetCombinedMinimumSize().Y - moves.GetCombinedMinimumSize().Y;
+        float height = Math.Max(56f, Math.Min(target, MathF.Floor((available - header) / moves.GetChildCount())));
+        foreach (Node child in moves.GetChildren())
+            if (child is Control move && !move.IsQueuedForDeletion() && move.GetType().Name == "NBestiaryMoveButton")
+                BestiaryMinSize(move, new Vector2(move.CustomMinimumSize.X, height), capture);
+    }
+
+    internal static void SizeBestiaryEntries(Control screen, Control sidebar, Control list, float height, Action<Control> capture)
+    {
+        var content = (Control)list.GetParent();
+        capture(content);
+        BestiaryConstant(content, "margin_top", BestiaryTopMargin(height));
         foreach (Node child in list.GetChildren())
             if (child is Control entry && !entry.IsQueuedForDeletion() && child.GetType().Name == "NBestiaryEntry")
-                BestiaryMinSize(entry, new Vector2(entry.CustomMinimumSize.X, BestiaryEntryHeight), capture);
+                BestiaryMinSize(entry, new Vector2(entry.CustomMinimumSize.X, height), capture);
 
         // The game points the arrow at the chosen entry once, after a frame, and again by a tween on each choice; the
         // content's container puts it back in its middle whenever it lays its children out again (the entries growing, a
@@ -226,8 +246,9 @@ internal static partial class PortraitSubmenuLayout
     /// <summary>Sets a minimum size (the snapshot holds it), changing it only when it differs.</summary>
     private static void BestiaryMinSize(Control control, Vector2 size, Action<Control> capture)
     {
+        if (control.CustomMinimumSize.DistanceSquaredTo(size) <= 0.25f) return;
         capture(control);
-        if (control.CustomMinimumSize.DistanceSquaredTo(size) > 0.25f) control.CustomMinimumSize = size;
+        control.CustomMinimumSize = size;
     }
 
     /// <summary>Sets a margin theme constant (the snapshot holds these, captured first), changing it only when it differs.</summary>

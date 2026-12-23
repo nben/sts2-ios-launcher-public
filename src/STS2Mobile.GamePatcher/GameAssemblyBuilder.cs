@@ -72,7 +72,7 @@ public static class GameAssemblyBuilder
         StartupPatches.Steps.Append(UnlockAllPatch.Step).Concat(ModLoaderPatches.Steps).Concat(UploadPatches.Steps).Concat(PhonePatches.Steps)
             .Concat(NetworkPatches.Steps).Concat(SentryRemoval.Steps).Concat(AdapterPatches.Steps(gameAdapters));
 
-    /// <summary>The patches' names, in order, with whether the game cannot run without each: the short list a build has to fit.</summary>
+    /// <summary>The patches' names, in order, with whether the game cannot run without each.</summary>
     public static IReadOnlyList<(string Name, bool Required)> PatchList()
     {
         using var gameAdapters = ReadEmbedded(GameAdapters);

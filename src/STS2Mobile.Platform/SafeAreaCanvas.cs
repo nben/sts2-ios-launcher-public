@@ -6,10 +6,8 @@ namespace STS2Mobile.Platform;
 /// their own automatic aspect ratio, which would stretch the canvas over the whole 19.5:9 screen, so the island and the corners
 /// would cover whatever the game anchors to its left and right edges.
 /// <para>
-/// In landscape iOS reports the same inset on both sides of a phone with a notch or an island, whichever side it is on, so a
-/// canvas as wide as the screen less both insets, letterboxed in the middle (Godot's Keep), lands exactly inside the safe area.
-/// The bars are black, under the island. The game then lays out as it does on a desktop monitor of that shape. The home
-/// indicator's inset at the bottom is left out: it only overlays the bottom edge, it cuts nothing off.
+/// Safe Area centres the landscape canvas between two margins as wide as the larger inset.
+/// Full Screen extends the background across the display and keeps controls inside the safe edges.
 /// </para>
 /// </summary>
 public static unsafe class SafeAreaCanvas
@@ -17,15 +15,16 @@ public static unsafe class SafeAreaCanvas
     // Godot's Window.ContentScaleAspectEnum, whose underlying type is long.
     public const long Keep = 1, KeepWidth = 2, KeepHeight = 3, Expand = 4;
 
-    // Portrait mode keeps a 1080-unit width (matching the physical point scale of 1080-tall landscape) and stretches height to the phone.
     public const int PortraitWidth = 1080, MinPortraitHeight = 1920, MaxPortraitHeight = 2600;
 
     // The game's own canvas sizes for its automatic aspect ratio (NGlobalUi.OnWindowChange).
     private const int BaseWidth = 1680, BaseHeight = 1080, WidestWidth = 2580, TallestHeight = 1260;
     private const float WidestRatio = 2.3888888f, NarrowestRatio = 1.3333334f;
 
+    private static readonly delegate* unmanaged<int, void> ScreenFitSetFunction = (delegate* unmanaged<int, void>)NativeExports.Find("sts2_screen_fit_set");
     private static readonly delegate* unmanaged<double> SideInsetFunction = (delegate* unmanaged<double>)NativeExports.Find("sts2_screen_side_inset");
     private static readonly delegate* unmanaged<double> TopInsetFunction = (delegate* unmanaged<double>)NativeExports.Find("sts2_screen_top_inset");
+    private static readonly delegate* unmanaged<double> ShortEdgePointsFunction = (delegate* unmanaged<double>)NativeExports.Find("sts2_screen_short_edge_points");
     private static readonly delegate* unmanaged<byte*> SafeAreaStateFunction = (delegate* unmanaged<byte*>)NativeExports.Find("sts2_safe_area_state");
     private static volatile bool _portrait;
     private static volatile int _screenFit = (int)ScreenFit.SafeArea;
@@ -38,8 +37,15 @@ public static unsafe class SafeAreaCanvas
     /// <summary>Whether landscape letterboxes inside the safe area or stretches edge-to-edge across the display.</summary>
     public static ScreenFit ScreenFit => (ScreenFit)_screenFit;
 
-    public static void SetScreenFit(ScreenFit fit) =>
-        _screenFit = (int)(fit == ScreenFit.FullScreen ? ScreenFit.FullScreen : ScreenFit.SafeArea);
+    public static void SetScreenFit(ScreenFit fit)
+    {
+        bool full = fit == ScreenFit.FullScreen;
+        _screenFit = (int)(full ? ScreenFit.FullScreen : ScreenFit.SafeArea);
+        if (ScreenFitSetFunction != null) ScreenFitSetFunction(full ? 1 : 0);
+    }
+
+    /// <summary>Short edge of the fitted game window in UIKit points, or 0 outside iOS.</summary>
+    public static double ShortEdgePoints() => ShortEdgePointsFunction != null ? ShortEdgePointsFunction() : 0;
 
     /// <summary>
     /// The larger of the left and right safe-area insets as a fraction of the screen's width, from <c>native/orientation_guard.mm</c>.
@@ -64,12 +70,30 @@ public static unsafe class SafeAreaCanvas
             : Choose(windowWidth, windowHeight, SideInset(), ScreenFit, out canvasWidth, out canvasHeight);
 
     /// <summary><see cref="Choose(int, int, double, out int, out int)"/> applying the chosen landscape <see cref="ScreenFit"/>.</summary>
-    public static long Choose(int windowWidth, int windowHeight, double sideInset, ScreenFit fit, out int canvasWidth, out int canvasHeight) =>
-        Choose(windowWidth, windowHeight, fit == ScreenFit.FullScreen ? 0 : sideInset, out canvasWidth, out canvasHeight);
+    public static long Choose(int windowWidth, int windowHeight, double sideInset, ScreenFit fit, out int canvasWidth, out int canvasHeight)
+    {
+        if (fit != ScreenFit.FullScreen)
+        {
+            long safeAspect = Choose(windowWidth, windowHeight, sideInset, out canvasWidth, out canvasHeight);
+            // Keep the full 1680x1260 safe canvas intact instead of cropping width when an inset window is narrower than 4:3.
+            return safeAspect == KeepHeight ? Keep : safeAspect;
+        }
+
+        long aspect = Choose(windowWidth, windowHeight, 0, out canvasWidth, out canvasHeight);
+        // The camera takes part of the game's minimum width on a narrow landscape display without expanding height past TallestHeight.
+        if (aspect == Expand && sideInset is > 0 and < 0.5 && windowWidth > windowHeight && windowHeight > 0)
+        {
+            double shape = (double)windowWidth / windowHeight;
+            int required = (int)Math.Ceiling(BaseWidth / (1 - sideInset));
+            int maxWidth = Math.Max(BaseWidth, (int)Math.Floor(TallestHeight * shape));
+            if (BaseHeight * shape < required) canvasWidth = Math.Min(required, maxWidth);
+        }
+        return aspect;
+    }
 
     /// <summary>
-    /// Portrait canvas: 1080 across, height matched to the phone's tall/narrow pixel ratio so there are no letterbox bars and the
-    /// top bar's slate cap can extend behind the Dynamic Island. Works identically before and after iOS finishes rotating the window.
+    /// Godot expands the portrait canvas beyond 1080 units across on displays shorter than 16:9.
+    /// Taking the longer side as the height also works while iOS is rotating the window.
     /// </summary>
     public static long ChoosePortrait(int windowWidth, int windowHeight, out int canvasWidth, out int canvasHeight)
     {

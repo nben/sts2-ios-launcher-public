@@ -99,7 +99,7 @@ public sealed class PhoneGraphicsSettingsTests : IDisposable
     public void PortraitDefaultIsClearedOnLoadWhenPortraitModeIsOff()
     {
         File.WriteAllText(SettingsFile, "{\"resolution\":\"low\",\"portraitMode\":false,\"portraitDefault\":true}");
-        Assert.True(PhoneGraphicsSettings.Load(SettingsFile) is { PortraitMode: false, PortraitDefault: false, StartInPortrait: false, ScreenFit: ScreenFit.SafeArea });
+        Assert.True(PhoneGraphicsSettings.Load(SettingsFile) is { PortraitMode: false, PortraitDefault: false, StartInPortrait: false, ScreenFit: ScreenFit.FullScreen });
     }
 
     [Fact]
@@ -123,10 +123,10 @@ public sealed class PhoneGraphicsSettingsTests : IDisposable
     [InlineData("{\"resolution\":\"low\",\"screenFit\":\"bogus\"}")]
     [InlineData("{\"resolution\":\"low\",\"screenFit\":\"99\"}")]
     [InlineData("{\"resolution\":\"low\",\"screenFit\":true}")]
-    public void MissingOrInvalidScreenFitDefaultsToSafeArea(string json)
+    public void MissingOrInvalidScreenFitDefaultsToFullScreen(string json)
     {
         File.WriteAllText(SettingsFile, json);
-        Assert.Equal(ScreenFit.SafeArea, PhoneGraphicsSettings.Load(SettingsFile).ScreenFit);
+        Assert.Equal(ScreenFit.FullScreen, PhoneGraphicsSettings.Load(SettingsFile).ScreenFit);
     }
 
     [Fact]
@@ -155,7 +155,7 @@ public sealed class PhoneGraphicsSettingsTests : IDisposable
         var updatedInLauncher = initial
             .WithPreset(BatteryPreset.Balanced)
             .WithPortraitMode(true)
-            .WithPortraitDefault(true) with { ScreenFit = ScreenFit.FullScreen };
+            .WithPortraitDefault(true) with { ScreenFit = ScreenFit.SafeArea };
         updatedInLauncher.Save(SettingsFile);
 
         int msaaClears = 0;
@@ -172,7 +172,7 @@ public sealed class PhoneGraphicsSettingsTests : IDisposable
         var updatedInLauncher = Defaults
             .WithPreset(BatteryPreset.Off)
             .WithPortraitMode(true)
-            .WithPortraitDefault(true) with { ScreenFit = ScreenFit.FullScreen };
+            .WithPortraitDefault(true) with { ScreenFit = ScreenFit.SafeArea };
         updatedInLauncher.Save(SettingsFile);
 
         int msaaClears = 0;
@@ -187,7 +187,7 @@ public sealed class PhoneGraphicsSettingsTests : IDisposable
     [Fact]
     public void GameStartNormalizesNonDefaultPortraitModeWhileKeepingLauncherChanges()
     {
-        var saved = Defaults.WithPortraitMode(true) with { MsaaCleared = true, ScreenFit = ScreenFit.FullScreen };
+        var saved = Defaults.WithPortraitMode(true) with { MsaaCleared = true, ScreenFit = ScreenFit.SafeArea };
         Assert.False(saved.StartInPortrait);
         saved.Save(SettingsFile);
 

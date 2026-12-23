@@ -11,6 +11,19 @@ public sealed class SetupFlowTests
 {
     private static readonly BranchBuild Normal = new(GameInstaller.NormalBranch, 23811903, 1);
 
+    [Theory]
+    [InlineData(108_000_000, "0.1")]
+    [InlineData(120_000_000, "0.1")]
+    [InlineData(1_188_000_000, "1.2")]
+    [InlineData(1_200_000_000, "1.2")]
+    public void DownloadSizesStayWithTheirUnitsAndLeaveThePercentageToTheMeter(long done, string amount)
+    {
+        string status = GameInstallMessages.Progress(done, 1_200_000_000);
+        Assert.Contains($"{amount}\u00a0GB of 1.2\u00a0GB", status);
+        Assert.DoesNotContain('%', status);
+        Assert.Contains("resumes", status);
+    }
+
     [Fact]
     public void StepsBeforeTheCurrentOneAreDoneAndTheRestWait()
     {

@@ -14,6 +14,46 @@ internal static partial class PortraitProof
 {
     private sealed record MapLeg(object From, object To, MapLegKind Kind, IReadOnlyList<TextureRect> Dots);
 
+    private static async Task TravelByMapAsync(SceneTree tree, Control map, object run, object destination)
+    {
+        // The first travel prompt appears after the act's opening pan finishes.
+        for (int frame = 0; frame < 360 && Field(map, "_actAnimTween") != null; frame += 10)
+            await WaitFramesAsync(tree, 10);
+        await WaitFramesAsync(tree, 70);
+        if (FindScreen(tree, "NMapSelectFtue") != null)
+        {
+            await TapFtueConfirmAsync(tree);
+            if (FindScreen(tree, "NMapSelectFtue") != null)
+                throw new InvalidOperationException("The map tutorial stayed open before travel.");
+        }
+        Control point = Descendants(map).OfType<Control>().First(c => c.GetType().BaseType?.Name == "NMapPoint" &&
+            Equals(Prop(c, "Point"), destination) && Prop(c, "State")?.ToString() == "Travelable");
+        if (!map.IsVisibleInTree() || !tree.Root.GetVisibleRect().HasPoint(CentreOf(point)))
+            throw new InvalidOperationException($"The destination {destination} is outside the visible map.");
+        await TapAsync(tree, CentreOf(point));
+        for (int frame = 0; frame < 300 && (map.IsVisibleInTree() || !Equals(Prop(run, "CurrentMapPoint"), destination)); frame += 10)
+            await WaitFramesAsync(tree, 10);
+        if (map.IsVisibleInTree() || !Equals(Prop(run, "CurrentMapPoint"), destination))
+            throw new InvalidOperationException($"Map travel did not arrive at {destination} at {CentreOf(point)}. " +
+                $"Current={Prop(run, "CurrentMapPoint")} open={Prop(map, "IsOpen")} traveling={Prop(map, "IsTraveling")} " +
+                $"tutorial={FindScreen(tree, "NMapSelectFtue") != null} hover={tree.Root.GuiGetHoveredControl()?.Name}");
+        await WaitFramesAsync(tree, 90);
+    }
+
+    private static bool MapShareFits(SceneTree tree, Control map, out string detail)
+    {
+        Control share = map.GetNode<Control>("%ShareButton");
+        Rect2 hit = TouchRectOf(share);
+        Control legend = map.GetNode<Control>("%MapLegend");
+        Control tools = map.GetNode<Control>("%DrawingTools");
+        float minTarget = SafeAreaCanvas.IsPortrait ? PortraitBands.MinTarget : LandscapeSafeArea.Measure(tree.Root).TouchTarget;
+        detail = $"share={hit} tools={CanvasRect(tools)}";
+        return share.IsVisibleInTree() && hit.Size.Y >= minTarget - 1f &&
+            ScreenBounds(tree).Grow(1f).Encloses(hit) &&
+            (!legend.IsVisibleInTree() || !CanvasRectOf(legend).Intersects(hit)) &&
+            (!tools.IsVisibleInTree() || !CanvasRectOf(tools).Intersects(hit));
+    }
+
     /// <summary>
     /// The travel map after the first fight: the routes still open stand out against the map with the legend closed
     /// and open, a fork several floors ahead can be traced, the current room and its next rooms are marked and clear
@@ -27,7 +67,21 @@ internal static partial class PortraitProof
         object player = await StartProofRunAsync(tree, game, 0, false, false, false, closeRelicHover: true);
         var map = (Control)StaticProp(GameType(ScreensNs + "Map.NMapScreen"), "Instance")!;
         object run = Prop(player, "RunState")!;
-        await EnterFirstRewardFightAsync(tree, map, run);
+        if (Prop(run, "CurrentRoom")?.GetType().Name == "EventRoom")
+        {
+            DismissFtues(tree, Sts2);
+            await (Task)CallStatic(GameType("MegaCrit.Sts2.Core.Nodes.Rooms.NEventRoom"), "Proceed")!;
+            await WaitFramesAsync(tree, 100);
+            object currentPoint = Prop(run, "CurrentMapPoint")!;
+            object fight = ((IEnumerable)Prop(currentPoint, "Children")!).Cast<object>()
+                .First(p => Prop(p, "PointType")?.ToString() == "Monster");
+            await TravelByMapAsync(tree, map, run, fight);
+        }
+        else
+        {
+            // With the Ancient locked, the first fight is the starting point itself.
+            await EnterFirstRewardFightAsync(tree, map, run);
+        }
         await RunConsoleCmdAsync(Sts2, "WinConsoleCmd", player, []);
         await WaitFramesAsync(tree, 180);
         DismissFtues(tree, Sts2);
@@ -59,14 +113,15 @@ internal static partial class PortraitProof
         int visited = ((ICollection)Prop(run, "VisitedMapCoords")!).Count;
         Control currentNode = (Control)pointNodes[current]!;
         Control[] nextNodes = pointNodes.Values.Cast<Control>().Where(p => Prop(p, "State")?.ToString() == "Travelable").ToArray();
+        bool permanent = !portrait && LandscapeSafeArea.Measure(tree.Root).IsDesktopSized;
         Button? Pill() => portrait ? PortraitBetweenLayout.LegendPill(map) : map.GetNodeOrNull<Button>("LandscapeLegendPill");
         Control legend = map.GetNode<Control>("%MapLegend");
         bool Stayed() => map.IsVisibleInTree() && Prop(map, "IsTraveling") is not true &&
             Equals(Prop(Prop(run, "CurrentMapPoint")!, "coord"), current) && ((ICollection)Prop(run, "VisitedMapCoords")!).Count == visited;
         bool ClearOfLegend(Control point)
         {
-            Rect2 rect = CanvasRectOf(point);
-            return canvas.Encloses(rect) && (Pill() is not { } pill || !CanvasRectOf(pill).Intersects(rect)) &&
+            Rect2 rect = TouchRectOf(point);
+            return canvas.Encloses(rect) && (Pill() is not { Visible: true } pill || !TouchRectOf(pill).Intersects(rect)) &&
                 (!legend.IsVisibleInTree() || !CanvasRectOf(legend).Intersects(rect));
         }
         string Here()
@@ -78,9 +133,38 @@ internal static partial class PortraitProof
         }
 
         await WaitFramesAsync(tree, 12);
+        object start = Prop(Prop(run, "Map")!, "StartingMapPoint")!;
+        Control room = (Control)pointNodes[Prop(start, "coord")!]!;
+        ShowFtue("NMapSelectFtue", room);
+        await WaitFramesAsync(tree, 70);
+        Control intro = FindScreen(tree, "NMapSelectFtue") ?? throw new InvalidOperationException("Map tutorial missing.");
+        Rect2 safe = ScreenBounds(tree).Grow(1f);
+        Rect2 title = CanvasRectOf(intro.GetNode<Control>("%Header"));
+        Rect2 text = CanvasRectOf(intro.GetNode<Control>("%Description"));
+        Rect2 button = TouchRectOf(intro.GetNode<Control>("%FtueConfirmButton"));
+        Rect2 content = title.Merge(text).Merge(button);
+        Control arrow = intro.GetNode<Control>("%Positioner/FtuePopup/Arrow");
+        Vector2 tip = arrow.GetGlobalTransformWithCanvas() * (arrow.Size * new Vector2(0.08f, 0.94f));
+        Vector2 target = CentreOf(room);
+        float minTarget = portrait ? PortraitBands.MinTarget : LandscapeSafeArea.Measure(tree.Root).TouchTarget;
+        await Check("routes-intro", safe.Encloses(content) && button.Size.Y >= minTarget - 1f &&
+            !content.Intersects(CanvasRectOf(room)) && Math.Abs(tip.X - target.X) < 30f && target.Y - tip.Y is > 0f and < 125f,
+            $"title={title} text={text} button={button} tip={tip} room={CanvasRect(room)}");
+        await TapFtueConfirmAsync(tree);
+        if (FindScreen(tree, "NMapSelectFtue") != null || !Stayed())
+            throw new InvalidOperationException("The travel map did not stay open after the tutorial.");
+
         List<MapLeg> legs = MapLegs(map);
         Color background = (Color)Prop(Prop(run, "Act")!, "MapBgColor")!;
-        string styling = RouteStyling(legs, background, out string contrast);
+        string contrast = "";
+        string Styling(List<MapLeg> routes)
+        {
+            if (!permanent) return RouteStyling(routes, background, out contrast);
+            bool missing = routes.Where(l => l.Kind is MapLegKind.Next or MapLegKind.Onward)
+                .Any(l => l.Dots.Count == 0 || l.Dots.Any(d => !d.IsVisibleInTree() || d.Modulate.A <= 0f));
+            return missing ? "missing route dots" : "";
+        }
+        string styling = Styling(legs);
         int currentRow = Row(current);
         var ahead = legs.Where(l => l.Kind == MapLegKind.Onward && Row(l.From) >= currentRow + 3).ToList();
         // The lowest room three or more floors ahead where an open route splits: the fork the pan must bring into view.
@@ -88,12 +172,25 @@ internal static partial class PortraitProof
         bool ForkOnScreen() => fork.Length > 0 && ClearOfLegend((Control)pointNodes[fork[0].From]!) &&
             fork.All(l => l.Dots.All(d => canvas.Encloses(CanvasRectOf(d))));
         string here = Here();
-        await Check("routes-legend-closed", styling.Length == 0 && here.Length == 0 && fork.Length > 0 && !legend.IsVisibleInTree(),
-            $"{contrast} {styling} {here} ahead={ahead.Count} fork-row={(fork.Length > 0 ? Row(fork[0].From) : -1)} current-row={currentRow} legs={string.Join(",", legs.GroupBy(l => l.Kind).Select(g => $"{g.Key}:{g.Count()}"))}");
+        Rect2 shareClosed = TouchRectOf(map.GetNode<Control>("%ShareButton"));
+        var tools = map.GetNode<Control>("%DrawingTools/HBoxContainer").GetChildren().OfType<Control>()
+            .Where(c => c.IsVisibleInTree()).Select(TouchRectOf).ToArray();
+        bool toolsFit = tools.Length == 3 && Separate(tools.Select(t => t.Grow(-0.5f)).ToArray()) &&
+            tools.All(t => safe.Encloses(t) && Math.Min(t.Size.X, t.Size.Y) >= minTarget - 1f);
+        await Check(permanent ? "routes-legend" : "routes-legend-closed", MapShareFits(tree, map, out string share) &&
+            styling.Length == 0 && here.Length == 0 && fork.Length > 0 && legend.IsVisibleInTree() == permanent,
+            $"{share} {contrast} {styling} {here} ahead={ahead.Count} fork-row={(fork.Length > 0 ? Row(fork[0].From) : -1)} current-row={currentRow} legs={string.Join(",", legs.GroupBy(l => l.Kind).Select(g => $"{g.Key}:{g.Count()}"))}");
 
-        await TapAsync(tree, CentreOf(Pill()!));
-        await WaitFramesAsync(tree, 25);
+        if (!permanent)
+        {
+            await TapAsync(tree, CentreOf(Pill()!));
+            await WaitFramesAsync(tree, 25);
+        }
         Control merchant = legend.GetNode<Control>("LegendItems/MerchantLegendItem");
+        Rect2[] rows = legend.GetNode<Control>("LegendItems").GetChildren().OfType<Control>()
+            .Where(c => c.IsVisibleInTree()).Select(TouchRectOf).ToArray();
+        bool rowsFit = rows.Length > 0 && Separate(rows.Select(r => r.Grow(-0.5f)).ToArray()) &&
+            rows.All(r => safe.Encloses(r) && (!permanent || r.Size.Y >= minTarget - 1f));
         var shopIcons = pointNodes.Values.Cast<Control>().Where(p => Prop(Prop(p, "Point")!, "PointType")?.ToString() == "Shop")
             .Select(p => p.GetNode<Control>("%Icon")).ToDictionary(icon => icon, icon => icon.Scale.X);
         Vector2 at = CentreOf(merchant);
@@ -110,9 +207,12 @@ internal static partial class PortraitProof
         }
         await WaitFramesAsync(tree, 20);
         here = Here();
-        styling = RouteStyling(MapLegs(map), background, out _);
-        await Check("routes-legend-open", legend.IsVisibleInTree() && highlighted && Stayed() && here.Length == 0 && styling.Length == 0,
-            $"legend={legend.IsVisibleInTree()} shop-icons={shopIcons.Count} highlighted={highlighted} stayed={Stayed()} {here} {styling}");
+        styling = Styling(MapLegs(map));
+        Rect2 shareOpen = TouchRectOf(map.GetNode<Control>("%ShareButton"));
+        bool fixedShare = shareClosed.Position.DistanceTo(shareOpen.Position) < 1f && shareClosed.Size.DistanceTo(shareOpen.Size) < 1f;
+        await Check("routes-legend-open", MapShareFits(tree, map, out share) && fixedShare && toolsFit && rowsFit &&
+            legend.IsVisibleInTree() && highlighted && Stayed() && here.Length == 0 && styling.Length == 0,
+            $"{share} fixed={fixedShare} toolsFit={toolsFit} targets={string.Join(", ", tools)} rowsFit={rowsFit} rows={string.Join(", ", rows)} legend={legend.IsVisibleInTree()} shop-icons={shopIcons.Count} highlighted={highlighted} stayed={Stayed()} {here} {styling}");
 
         // A pan that starts on a room the player could travel to, as a thumb would, carries the map down to show the routes ahead.
         Vector2 from = CentreOf(nextNodes[0]);
@@ -126,11 +226,14 @@ internal static partial class PortraitProof
         await Check("routes-ahead-legend-open", Stayed() && ForkOnScreen() && legend.IsVisibleInTree(),
             $"stayed={Stayed()} fork-on-screen={ForkOnScreen()} pans={pans}");
 
-        await TapAsync(tree, CentreOf(Pill()!));
-        await WaitFramesAsync(tree, 25);
-        styling = RouteStyling(MapLegs(map), background, out _);
-        await Check("routes-ahead-legend-closed", Stayed() && ForkOnScreen() && !legend.IsVisibleInTree() && styling.Length == 0,
-            $"stayed={Stayed()} fork-on-screen={ForkOnScreen()} {styling}");
+        if (!permanent)
+        {
+            await TapAsync(tree, CentreOf(Pill()!));
+            await WaitFramesAsync(tree, 25);
+            styling = RouteStyling(MapLegs(map), background, out _);
+            await Check("routes-ahead-legend-closed", Stayed() && ForkOnScreen() && !legend.IsVisibleInTree() && styling.Length == 0,
+                $"stayed={Stayed()} fork-on-screen={ForkOnScreen()} {styling}");
+        }
 
         GD.Print("Map route results: " + string.Join("; ", results));
         if (failures.Count > 0) throw new InvalidOperationException("Map routes failed: " + string.Join(", ", failures));

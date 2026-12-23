@@ -22,10 +22,16 @@ public class OffThePhoneTests
     }
 
     [Fact]
-    public void TheAboutScreenHasNoVersionAndNoStorePrompt()
+    public void TheAboutScreenHasNoVersionAndNoLinkPrompts()
     {
         Assert.Null(AppAbout.Version());
         Assert.False(AppAbout.RequestStorePage());
+        Assert.False(AppAbout.RequestReleasesPage());
+    }
+
+    [Fact]
+    public void HapticsAndAppearanceDoNothing()
+    {
         DeviceHaptics.Selection();
         DeviceHaptics.PrimaryTap();
         DeviceHaptics.LightTap();

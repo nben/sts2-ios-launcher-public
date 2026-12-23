@@ -101,6 +101,43 @@ public sealed class PhoneActionPlacementTests
     }
 
     [Fact]
+    public void CombatTipCanUseSpaceAboveThePlayerBesideAnIntent()
+    {
+        var safe = new UiRect(0f, 425f, 1260f, 1420f);
+        var owner = new UiRect(609f, 611f, 250f, 240f);
+        var intent = new UiRect(596f, 769f, 120f, 104f);
+        var hand = new UiRect(0f, 940f, 1260f, 905f);
+        var tip = PhoneActionPlacement.PlaceTipAvoiding(
+            new UiRect(87f, 435f, 522f, 348f), owner, 522f, 348f, 1f, 0.9f, safe, [intent, hand]);
+
+        Assert.False(tip.Rect.Intersects(owner));
+        Assert.False(tip.Rect.Intersects(intent));
+        Assert.False(tip.Rect.Intersects(hand));
+        Assert.Equal(1f, tip.Scale);
+    }
+
+    [Fact]
+    public void CombatTipUsesTheGapBetweenOrbsAndAnIntentBesideTheRelic()
+    {
+        var area = new UiRect(5f, 303f, 1071f, 1515f);
+        var enemy = new UiRect(482f, 758f, 287f, 194f);
+        UiRect[] blocked =
+        [
+            new(0f, 298f, 135f, 135f),
+            new(12f, 432f, 342f, 215f),
+            new(759f, 441f, 152f, 154f),
+            new(531f, 626f, 192f, 116f),
+            new(0f, 758f, 1081f, 1060f),
+        ];
+        var dock = Assert.IsType<UiRect>(PhoneActionPlacement.FindCombatTipSpace(area, enemy, blocked, 359f, 239f, 0.9f, 1.45f));
+        Assert.True(dock.Width >= 359f * 1.1f);
+        Assert.True(dock.Y < blocked[0].Bottom);
+        Assert.False(dock.Intersects(enemy));
+        Assert.All(blocked, rect => Assert.False(dock.Intersects(rect)));
+        Assert.Null(PhoneActionPlacement.FindCombatTipSpace(area, enemy, blocked, 359f, 239f, 1.4f, 1.45f));
+    }
+
+    [Fact]
     public void PortraitCombatTipAvoidsEnemyIntents()
     {
         var safe = new UiRect(0f, 162f, 1080f, 2081f);

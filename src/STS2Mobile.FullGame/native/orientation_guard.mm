@@ -15,7 +15,10 @@ static NSString *const kEngineViewControllerClass = @"GDTViewController";
 
 // The launcher comes first, so the app starts in portrait with iOS edge gestures left alone.
 static UIInterfaceOrientationMask gMask = UIInterfaceOrientationMaskPortrait;
-static BOOL gDeferEdges = NO;
+static BOOL gInGame = NO;
+static BOOL gFullScreen = NO;
+static CGRect gFittedSourceBounds = CGRectZero;
+static CGRect gFittedTargetFrame = CGRectZero;
 
 static UIInterfaceOrientationMask STS2SupportedOrientations(id self, SEL _cmd, UIApplication *application, UIWindow *window) {
 	return gMask;
@@ -34,7 +37,7 @@ static BOOL STS2SceneIsTheWayAsked(UIWindowScene *scene) {
 // answers this from a project setting, but on a phone a single swipe would still leave the game, so the answer is given here and iOS
 // is asked to read it again whenever it may have read the old one. The launcher leaves the gestures to iOS.
 static UIRectEdge STS2DeferredEdges(id self, SEL _cmd) {
-	return gDeferEdges ? UIRectEdgeAll : UIRectEdgeNone;
+	return gInGame ? UIRectEdgeAll : UIRectEdgeNone;
 }
 
 // The home indicator stays visible: with it hidden, iOS does not hold the bottom edge back.
@@ -87,16 +90,72 @@ static void STS2KeepOrientation(void) {
 }
 #pragma clang diagnostic pop
 
+static UIWindow *STS2DelegateWindow(void) {
+	id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
+	return [delegate respondsToSelector:@selector(window)] ? delegate.window : nil;
+}
+
+static BOOL STS2IsWindowFittedForSafeEdges(UIWindow *window) {
+	if (!window || !window.windowScene || CGRectIsEmpty(gFittedSourceBounds)) return NO;
+	return CGRectEqualToRect(window.frame, gFittedTargetFrame) &&
+		CGRectEqualToRect(window.windowScene.coordinateSpace.bounds, gFittedSourceBounds);
+}
+
+// Godot centres its letterbox. On a display with a camera on one edge the game and its
+// touch coordinates need the same offset in portrait and Safe Area landscape. The launcher
+// and Full Screen landscape keep the full scene bounds.
+extern "C" void STS2FitWindowForSafeEdges(UIWindow *window) {
+	if (!window || !window.windowScene) return;
+	CGRect bounds = window.windowScene.coordinateSpace.bounds;
+	if (CGRectIsEmpty(bounds)) return;
+	BOOL portrait = bounds.size.height > bounds.size.width && gMask == UIInterfaceOrientationMaskPortrait;
+	BOOL safeLandscape = bounds.size.width >= bounds.size.height && gMask == UIInterfaceOrientationMaskLandscape && !gFullScreen;
+	if (!gInGame || (!portrait && !safeLandscape)) {
+		gFittedSourceBounds = CGRectZero;
+		gFittedTargetFrame = CGRectZero;
+		if (!CGRectEqualToRect(window.frame, bounds)) window.frame = bounds;
+		return;
+	}
+	if (STS2IsWindowFittedForSafeEdges(window)) return;
+	if (!CGRectEqualToRect(window.frame, bounds)) {
+		gFittedSourceBounds = CGRectZero;
+		gFittedTargetFrame = CGRectZero;
+		window.frame = bounds;
+		[window layoutIfNeeded];
+	}
+	UIEdgeInsets insets = window.safeAreaInsets;
+	if ((insets.left > 0) == (insets.right > 0)) return;
+	CGRect target = bounds;
+	target.origin.x += insets.left;
+	target.size.width -= insets.left + insets.right;
+	if (target.size.width >= 200) {
+		gFittedSourceBounds = bounds;
+		gFittedTargetFrame = target;
+		window.frame = target;
+	}
+}
+
 // 1 for landscape, 0 for portrait. Takes effect at once, and is kept from then on.
 extern "C" __attribute__((visibility("default"))) void sts2_orientation_set(int landscape) {
 	gMask = landscape ? UIInterfaceOrientationMaskLandscape : UIInterfaceOrientationMaskPortrait;
+	STS2FitWindowForSafeEdges(STS2DelegateWindow());
 	STS2KeepOrientation();
 	STS2RefreshSystemGestures();
 }
 
+// 1 for Full Screen landscape, 0 for Safe Area landscape. Restores or fits one-sided camera windows immediately.
+extern "C" __attribute__((visibility("default"))) void sts2_screen_fit_set(int fullScreen) {
+	gFullScreen = fullScreen != 0;
+	if ([NSThread isMainThread]) STS2FitWindowForSafeEdges(STS2DelegateWindow());
+	dispatch_async(dispatch_get_main_queue(), ^{
+		STS2FitWindowForSafeEdges(STS2DelegateWindow());
+	});
+}
+
 // 1 while the game is running (so bottom-edge card drags defer the home gesture in both orientations), 0 in the launcher.
 extern "C" __attribute__((visibility("default"))) void sts2_defer_edges_set(int defer) {
-	gDeferEdges = defer != 0;
+	gInGame = defer != 0;
+	STS2FitWindowForSafeEdges(STS2DelegateWindow());
 	STS2RefreshSystemGestures();
 }
 
@@ -125,18 +184,40 @@ extern "C" __attribute__((visibility("default"))) const char *sts2_gestures_stat
 	return text;
 }
 
-// The game's side margin in landscape (STS2Mobile.Platform/SafeAreaCanvas.cs): the larger of the window's left and right
-// safe-area insets, as a fraction of its width. iOS reports the same inset on both sides of a phone with a notch or an island,
-// and it also clears the rounded corners. Inspects both window and root view controller view (safeAreaInsets and
-// safeAreaLayoutGuide) across connected scenes and the app delegate window so transient system sheets (such as Face ID)
-// or window-level inset quirks do not zero the inset, and remembers the last positive inset across brief mid-rotation frames.
-// 0 in portrait, before there is a window, and on screens with no inset.
+// A notch can briefly disappear from the safe area during rotation or a system sheet.
 static double gLastLandscapeSideInset = 0;
 static double gLastPortraitTopInset = 0;
 static double gLastPortraitNotchInset = 0;
 
+static void STS2CheckDisplaySize(UIWindow *window) {
+	static CGSize lastSize;
+	CGSize size = window.windowScene.coordinateSpace.bounds.size;
+	if (size.width < 200 || size.height < 200) return;
+	CGSize normalized = CGSizeMake(MIN(size.width, size.height), MAX(size.width, size.height));
+	if (!CGSizeEqualToSize(lastSize, normalized)) {
+		// Rotation can briefly clear the insets. A different display can have no cutout at all.
+		lastSize = normalized;
+		gLastLandscapeSideInset = gLastPortraitTopInset = gLastPortraitNotchInset = 0;
+	}
+}
+
 static BOOL STS2IsPhoneIdiom(void) {
 	return UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPhone;
+}
+
+static BOOL STS2HasOnlyHomeInset(UIView *view, CGSize size) {
+	UIEdgeInsets safe = view.safeAreaInsets;
+	CGRect guide = view.safeAreaLayoutGuide.layoutFrame;
+	return CGSizeEqualToSize(view.bounds.size, size) && safe.top == 0 && safe.left == 0 && safe.right == 0 &&
+			safe.bottom > 0 && CGRectGetMinY(guide) == 0 && guide.size.width == size.width;
+}
+
+// During rotation the window and view can disagree for a frame. Once they agree, another
+// window's camera inset must not displace the game on a display with only a Home indicator.
+static BOOL STS2HasClearEdges(UIWindow *window) {
+	CGSize size = window.windowScene.coordinateSpace.bounds.size;
+	return window.isKeyWindow && !window.hidden && STS2HasOnlyHomeInset(window, size) &&
+			STS2HasOnlyHomeInset(window.rootViewController.viewIfLoaded, size);
 }
 
 static double STS2SideInsetFromRect(CGRect bounds, UIEdgeInsets insets, CGRect guide, BOOL allowUnrotatedFallback) {
@@ -186,7 +267,7 @@ static double STS2TopInsetFromRect(CGRect bounds, UIEdgeInsets insets, CGRect gu
 			inset = guideInset;
 		}
 	}
-	if (!(inset > 0) && allowUnrotatedFallback) {
+	if (!(inset > 0) && allowUnrotatedFallback && insets.left > 0 && insets.right > 0) {
 		double side = MAX(insets.left, insets.right);
 		if (side >= 30.0) {
 			inset = side / height;
@@ -205,6 +286,8 @@ static double STS2WindowSideInset(UIWindow *window, BOOL *sawLandscape) {
 	BOOL allowFallback = STS2IsPhoneIdiom();
 	double inset = 0;
 	CGRect bounds = window.bounds;
+	// During a fold, the scene, window and rendering view can each describe a different display.
+	if (window.windowScene && !CGSizeEqualToSize(bounds.size, window.windowScene.coordinateSpace.bounds.size)) return 0;
 	if (bounds.size.width > bounds.size.height && bounds.size.width >= 200 && bounds.size.height >= 200) {
 		*sawLandscape = YES;
 		inset = STS2SideInsetFromRect(bounds, window.safeAreaInsets, window.safeAreaLayoutGuide.layoutFrame, allowFallback);
@@ -212,7 +295,8 @@ static double STS2WindowSideInset(UIWindow *window, BOOL *sawLandscape) {
 	UIView *view = window.rootViewController.viewIfLoaded;
 	if (view) {
 		CGRect viewBounds = view.bounds;
-		if (viewBounds.size.width > viewBounds.size.height && viewBounds.size.width >= 200 && viewBounds.size.height >= 200) {
+		if (CGSizeEqualToSize(viewBounds.size, bounds.size) && viewBounds.size.width > viewBounds.size.height &&
+		    viewBounds.size.width >= 200 && viewBounds.size.height >= 200) {
 			*sawLandscape = YES;
 			double viewInset = STS2SideInsetFromRect(viewBounds, view.safeAreaInsets, view.safeAreaLayoutGuide.layoutFrame, allowFallback);
 			if (viewInset > inset) {
@@ -254,15 +338,24 @@ static double STS2WindowTopInset(UIWindow *window, BOOL *sawPortrait, BOOL *isNo
 	return inset;
 }
 
-static UIWindow *STS2DelegateWindow(void) {
-	id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
-	return [delegate respondsToSelector:@selector(window)] ? delegate.window : nil;
-}
-
 extern "C" __attribute__((visibility("default"))) double sts2_screen_side_inset(void) {
 	double fallback = 0;
 	BOOL sawLandscape = NO;
 	UIWindow *delegateWindow = STS2DelegateWindow();
+	STS2CheckDisplaySize(delegateWindow);
+	if (STS2IsWindowFittedForSafeEdges(delegateWindow)) {
+		gLastLandscapeSideInset = 0;
+		return 0;
+	}
+	if (delegateWindow.bounds.size.width > delegateWindow.bounds.size.height && STS2HasClearEdges(delegateWindow)) {
+		gLastLandscapeSideInset = 0;
+		return 0;
+	}
+	// A cutout on just one edge stays on a side in portrait. It cannot stand in for a top notch.
+	if (delegateWindow.safeAreaInsets.left != delegateWindow.safeAreaInsets.right) {
+		gLastLandscapeSideInset = 0;
+		return STS2WindowSideInset(delegateWindow, &sawLandscape);
+	}
 	BOOL sawDelegate = NO;
 	for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
 		if (![scene isKindOfClass:UIWindowScene.class]) {
@@ -311,6 +404,16 @@ extern "C" __attribute__((visibility("default"))) double sts2_screen_top_inset(v
 	BOOL sawPortrait = NO;
 	BOOL isNotch = NO;
 	UIWindow *delegateWindow = STS2DelegateWindow();
+	STS2CheckDisplaySize(delegateWindow);
+	if (delegateWindow.bounds.size.height > delegateWindow.bounds.size.width && STS2HasClearEdges(delegateWindow)) {
+		gLastPortraitTopInset = gLastPortraitNotchInset = 0;
+		return 0;
+	}
+	if (delegateWindow.bounds.size.height > delegateWindow.bounds.size.width &&
+	    (delegateWindow.safeAreaInsets.left != delegateWindow.safeAreaInsets.right ||
+	     delegateWindow.bounds.size.width < delegateWindow.windowScene.coordinateSpace.bounds.size.width - 0.5)) {
+		return delegateWindow.safeAreaInsets.top / delegateWindow.bounds.size.height;
+	}
 	BOOL sawDelegate = NO;
 	for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
 		if (![scene isKindOfClass:UIWindowScene.class]) {
@@ -444,10 +547,32 @@ extern "C" __attribute__((visibility("default"))) const char *sts2_safe_area_sta
 }
 #pragma clang diagnostic pop
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+// A window fitted beside the camera can be narrower than its scene in portrait.
+extern "C" __attribute__((visibility("default"))) double sts2_screen_short_edge_points(void) {
+	UIWindow *window = STS2DelegateWindow();
+	UIWindowScene *scene = window.windowScene;
+	if (!scene) {
+		for (UIScene *connected in UIApplication.sharedApplication.connectedScenes) {
+			if ([connected isKindOfClass:UIWindowScene.class]) {
+				scene = (UIWindowScene *)connected;
+				break;
+			}
+		}
+	}
+	CGSize size = STS2IsWindowFittedForSafeEdges(window) ? window.bounds.size :
+		(scene ? scene.coordinateSpace.bounds.size : UIScreen.mainScreen.bounds.size);
+	if (size.width < 200 || size.height < 200) return 0;
+	return (double)MIN(size.width, size.height);
+}
+#pragma clang diagnostic pop
+
 // Holding the functions here keeps the linker from removing them: nothing in the app calls them directly, the managed side finds them by name.
 __attribute__((used)) static void *volatile gOrientationExports[] = {
-	(void *)&sts2_orientation_set, (void *)&sts2_defer_edges_set, (void *)&sts2_screen_side_inset,
-	(void *)&sts2_screen_top_inset, (void *)&sts2_gestures_state, (void *)&sts2_safe_area_state};
+	(void *)&sts2_orientation_set, (void *)&sts2_screen_fit_set, (void *)&sts2_defer_edges_set,
+	(void *)&sts2_screen_side_inset, (void *)&sts2_screen_top_inset, (void *)&sts2_screen_short_edge_points,
+	(void *)&sts2_gestures_state, (void *)&sts2_safe_area_state};
 
 @interface STS2OrientationGuard : NSObject
 @end
@@ -487,6 +612,7 @@ __attribute__((used)) static void *volatile gOrientationExports[] = {
 														repeats:YES
 														  block:^(NSTimer *timer) {
 															  STS2KeepOrientation();
+															  STS2FitWindowForSafeEdges(STS2DelegateWindow());
 														  }];
 					}];
 }

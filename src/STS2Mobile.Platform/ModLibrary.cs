@@ -1,6 +1,7 @@
 namespace STS2Mobile.Platform;
 
-/// <summary>An imported mod as the Mods screen lists it. Preparation status describes this launch, never a promise of mod compatibility.</summary>
+/// <summary>An imported mod as the Mods screen lists it.</summary>
+/// <param name="Status">Its switch and preparation for this launch or the next start; a prepared mod can still fail in the game.</param>
 /// <param name="On">The mod's own switch: a mod that is off is neither woven nor published.</param>
 /// <param name="Issues">What would stop the game's loader from loading it, for a mod that is on.</param>
 /// <param name="LastStart">What the last start with mods did with it, when that start included it.</param>

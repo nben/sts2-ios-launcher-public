@@ -65,7 +65,7 @@ public sealed class PickedModImportTests : IDisposable
         Assert.Equal(ModImportStatus.Installed, (await PickedModImport.InstallFolderAsync(CodeModFolder(network), Inputs, Yes, Item))!.Status);
         Assert.Equal(2, asked.Count);
         Assert.Equal(ModImportStatus.NeedsCodeConfirmation, asked[1].Status);
-        Assert.StartsWith("The update of Mod from the Steam Workshop item \"Mod\" by Author now uses the network, which the copy on this iPhone did not. "
+        Assert.StartsWith("The update of Mod from the Steam Workshop item \"Mod\" by Author now uses the network, which the installed copy did not. "
             + "Mod contains code.", asked[1].Message);
         Assert.Equal(ModImportStatus.Installed, (await PickedModImport.InstallFolderAsync(CodeModFolder(plain), Inputs, Yes, Item))!.Status);
         Assert.Equal(2, asked.Count);

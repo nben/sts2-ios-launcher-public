@@ -1,4 +1,4 @@
-// Tactile iOS feedback for launcher buttons, toggles and completion notices.
+// Tactile iOS feedback for launcher buttons, toggles and completion notices, and for the in-game haptics.
 // Exported by name for STS2Mobile.Platform/DeviceHaptics.cs.
 #import <UIKit/UIKit.h>
 

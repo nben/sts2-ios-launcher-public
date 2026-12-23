@@ -10,12 +10,18 @@ public readonly record struct LandscapeSafeBounds(
     float Right,
     float Bottom,
     float CanvasWidth,
-    float CanvasHeight)
+    float CanvasHeight,
+    float ShortEdgePoints = LandscapeLayoutMath.PhoneBaselineShortEdgePoints)
 {
     public float Width => Math.Max(0f, Right - Left);
     public float Height => Math.Max(0f, Bottom - Top);
     public float CenterX => Left + Width * 0.5f;
     public float CenterY => Top + Height * 0.5f;
+    public float EffectiveUnitsPerPoint => CanvasHeight / Math.Max(200f, ShortEdgePoints > 0f ? ShortEdgePoints : LandscapeLayoutMath.PhoneBaselineShortEdgePoints);
+    public float TouchTarget => MathF.Ceiling(LandscapeLayoutMath.MinTargetPoints * EffectiveUnitsPerPoint);
+    public float ReadableFontUnits => MathF.Ceiling(LandscapeLayoutMath.MinReadableFontPoints * EffectiveUnitsPerPoint);
+    public float PhoneScaleFactor => LandscapeLayoutMath.PhoneScaleFactorFor(ShortEdgePoints);
+    public bool IsDesktopSized => ShortEdgePoints >= LandscapeLayoutMath.DesktopShortEdgePoints;
 }
 
 /// <summary>
@@ -53,6 +59,7 @@ public readonly record struct LandscapeCombatHudLayout(
     float EndTurnShowY,
     float EndTurnHideX,
     float EndTurnScale,
+    UiRect EndTurnTarget,
     float PingShowX,
     float PingShowY,
     float PingHideX,
@@ -138,6 +145,11 @@ public readonly record struct LandscapeCharSelectMetrics(
     float InfoPanelScale,
     float CornerButtonBottomY);
 
+public readonly record struct LandscapeCornerButtonPlacement(
+    float ShowX,
+    float ShowY,
+    float HideX);
+
 public readonly record struct LandscapeSettingsMetrics(
     float Scale,
     float TabsTop,
@@ -190,7 +202,11 @@ public readonly record struct ControlTransformStep(
 /// </summary>
 public static class LandscapeLayoutMath
 {
-    public const float UnitsPerPoint = 1080f / 375f;
+    public const float PhoneBaselineShortEdgePoints = 375f;
+    public const float DesktopShortEdgePoints = 550f;
+    public const float UnitsPerPoint = 1080f / PhoneBaselineShortEdgePoints;
+    public const float MinTargetPoints = 44f;
+    public const float MinReadableFontPoints = 11f;
     public const float MinTarget = 127f;
     public const float MinReadableFontUnits = 32f;
     public const float MinBottomClearance = 44f;
@@ -199,30 +215,54 @@ public static class LandscapeLayoutMath
 
     public const float CardWidth = PortraitCombatMath.CardDefaultWidth;
     public const float CardHeight = PortraitCombatMath.CardDefaultHeight;
-    public const float CostBadgeOverhang = PortraitCombatMath.CostBadgeOverhang;
 
-    public const float TopBarHeight = 104f;
-    public const float TopBarBgBottom = 112f;
-    public const float RelicSize = 88f;
-    /// <summary>Space between relics, so each relic's 44 pt touch area stays clear of its neighbours'.</summary>
-    public const float RelicGap = MinTarget - RelicSize;
-    public const float RelicBandBottom = 204f;
+    public const float TopBarHeight = 92f;
+    public const float TopBarBgBottom = 100f;
+    public const float TopBarGroupGap = 30f;
+    public const float RelicSize = 74f;
+    public const float RelicGap = 4f;
+    public const float RelicPitch = RelicSize + RelicGap;
+    public const float RelicBandBottom = MinTarget + RelicPitch;
 
     public const float PileButtonSize = 80f;
-    public const float PileScale = 1.45f;
+    public const float PileScale = 1.18f;
     public const float EndTurnWidth = 220f;
     public const float EndTurnHeight = 90f;
-    public const float EndTurnScale = 1.38f;
+    public const float EndTurnScale = 1.075f;
     public const float EnergySize = 128f;
-    public const float EnergyScale = 1.15f;
-    public const float StarScale = 0.92f;
+    public const float StarSize = 128f;
+    public const float EnergyScale = 1.0f;
+    public const float StarScale = 0.96f;
 
-    public const float MapLegendPillWidth = 236f;
-    public const float MapLegendPillHeight = 112f;
-    public const float MapLegendMaxScale = 1.45f;
-    public const float MapPointScale = 1.25f;
+    public const float MapLegendPillWidth = 176f;
+    public const float MapLegendPillHeight = 80f;
+    public const float MapLegendMaxScale = 1.24f;
+    public const float MapPointScale = 1.12f;
+    public static float MapLegendBottom(LandscapeSafeBounds safe) =>
+        safe.Bottom - Math.Max(120f, safe.TouchTarget + 28f);
 
-    public const float LandscapeTipScale = 1.22f;
+    public const float LandscapeTipScale = 1.10f;
+
+    public static float PhoneScaleFactorFor(float shortEdgePoints)
+    {
+        if (shortEdgePoints <= 0f) return 1f;
+        return Math.Clamp(
+            (DesktopShortEdgePoints - shortEdgePoints) / (DesktopShortEdgePoints - PhoneBaselineShortEdgePoints),
+            0f,
+            1f);
+    }
+
+    public static float ScaleForPhone(float desktopValue, float phoneValue, float phoneScaleFactor) =>
+        desktopValue + (phoneValue - desktopValue) * Math.Clamp(phoneScaleFactor, 0f, 1f);
+
+    public static int ScaleForPhone(int desktopValue, int phoneValue, float phoneScaleFactor) =>
+        (int)MathF.Round(ScaleForPhone((float)desktopValue, (float)phoneValue, phoneScaleFactor));
+
+    public static float MapPointScaleFor(LandscapeSafeBounds safe) =>
+        ScaleForPhone(1.0f, MapPointScale, safe.PhoneScaleFactor);
+
+    public static float ReadingCardScaleFor(LandscapeSafeBounds safe) =>
+        ScaleForPhone(1.12f, ReadingCardScale, safe.PhoneScaleFactor);
 
     public static LandscapeSafeBounds ComputeSafeBounds(
         float canvasWidth,
@@ -232,7 +272,8 @@ public static class LandscapeLayoutMath
         float displaySafeRight,
         float displaySafeBottom,
         double sideInsetFraction,
-        ScreenFit fit)
+        ScreenFit fit,
+        float shortEdgePoints = 0f)
     {
         float cw = Math.Max(1f, canvasWidth);
         float ch = Math.Max(1f, canvasHeight);
@@ -240,6 +281,9 @@ public static class LandscapeLayoutMath
             ? MathF.Ceiling(cw * (float)sideInsetFraction)
             : 0f;
 
+        // A camera on just one edge leaves the opposite edge usable. Only fall back to both sides while the
+        // display is still reporting portrait insets.
+        if (Math.Max(displaySafeLeft, cw - displaySafeRight) >= fullScreenSide - 1f) fullScreenSide = 0f;
         float safeLeft = Math.Clamp(Math.Max(displaySafeLeft, fullScreenSide), 0f, cw * 0.4f);
         float safeRight = Math.Clamp(Math.Min(displaySafeRight, cw - fullScreenSide), cw * 0.6f, cw);
 
@@ -257,8 +301,9 @@ public static class LandscapeLayoutMath
 
         // Keep interactive controls clear of the bottom Home indicator even when the display reports zero inset.
         float bottom = Math.Min(safeBottom, ch - MinBottomClearance);
+        float resolvedShortEdge = shortEdgePoints > 0f ? shortEdgePoints : PhoneBaselineShortEdgePoints;
 
-        return new LandscapeSafeBounds(safeLeft, safeTop, safeRight, bottom, cw, ch);
+        return new LandscapeSafeBounds(safeLeft, safeTop, safeRight, bottom, cw, ch, resolvedShortEdge);
     }
 
     public static HitPadGrowth ComputeHitPadGrowth(
@@ -270,7 +315,8 @@ public static class LandscapeLayoutMath
         float minCanvasHeight,
         float canvasTopY,
         bool clampTopToZero,
-        float topLimit = 0f)
+        float topLimit = 0f,
+        float bottomLimit = float.PositiveInfinity)
     {
         if (scaleX < 0.01f || scaleY < 0.01f)
             return new HitPadGrowth(0f, 0f, 0f, 0f);
@@ -288,6 +334,12 @@ public static class LandscapeLayoutMath
                 growTop = maxTop;
                 growBottom = extraY - growTop;
             }
+        }
+        float maxBottom = Math.Max(0f, (bottomLimit - canvasTopY) / scaleY - localHeight);
+        if (growBottom > maxBottom)
+        {
+            growBottom = maxBottom;
+            growTop = extraY - growBottom;
         }
         return new HitPadGrowth(growLeft, growTop, growRight, growBottom);
     }
@@ -324,35 +376,46 @@ public static class LandscapeLayoutMath
 
     public static LandscapeTopBarMetrics ComputeTopBar(LandscapeSafeBounds safe, int potionCount, bool hasTimer)
     {
+        float p = safe.PhoneScaleFactor;
+        float barHeight = MathF.Round(ScaleForPhone(84f, TopBarHeight, p));
+        float bgBottom = MathF.Round(barHeight + 8f);
         float leftPad = safe.Left + 10f;
         float rightInset = (safe.CanvasWidth - safe.Right) + 10f;
-        float buttonWidth = MinTarget;
-        float rightWidth = 3f * buttonWidth + (hasTimer ? 132f : 0f);
+        float buttonWidth = MathF.Round(ScaleForPhone(80f, 102f, p));
+        float rightWidth = 3f * buttonWidth + 8f + (hasTimer ? 132f : 0f);
         int slots = Math.Clamp(potionCount, 1, 6);
-        float slotSize = slots <= 3 ? 104f : slots == 4 ? 98f : 92f;
-        float pictureScale = (slotSize / 60f) * 0.82f;
-        float relicTop = TopBarHeight + 8f;
+        float phoneSlot = slots <= 3 ? 84f : slots == 4 ? 78f : 72f;
+        float slotSize = MathF.Round(ScaleForPhone(60f, phoneSlot, p));
+        float pictureScale = (slotSize / 60f) * 0.90f;
+        float relicTopY = Math.Max(barHeight + 20f, Math.Min(safe.TouchTarget - 4f, TopBarBgBottom + 23f));
+        float relicSize = MathF.Round(ScaleForPhone(68f, RelicSize, p));
 
         return new LandscapeTopBarMetrics(
-            BarHeight: TopBarHeight,
-            BgBottom: TopBarBgBottom,
+            BarHeight: barHeight,
+            BgBottom: bgBottom,
             LeftOffset: leftPad,
             RightInset: rightInset,
             RightWidth: rightWidth,
             ButtonWidth: buttonWidth,
             PotionSlotSize: slotSize,
             PotionPictureScale: pictureScale,
-            RelicTopY: relicTop,
-            RelicSize: RelicSize,
+            RelicTopY: relicTopY,
+            RelicSize: relicSize,
             RelicLeftOffset: safe.Left + 16f,
             RelicRightInset: (safe.CanvasWidth - safe.Right) + 16f);
     }
 
     public static LandscapeCombatHudLayout ComputeCombatHud(LandscapeSafeBounds safe, bool hasStarCounter)
     {
-        // Piles scale around their (40, 40) pivot inside an 80x80 box: visual overhang on each side is 40 * (PileScale - 1).
+        float p = safe.PhoneScaleFactor;
+        float pileScale = ScaleForPhone(1.0f, PileScale, p);
+        float endTurnScale = ScaleForPhone(1.0f, EndTurnScale, p);
+        float energyScale = EnergyScale;
+        float starScale = ScaleForPhone(1.0f, StarScale, p);
+
+        // Piles scale around their (40, 40) pivot inside an 80x80 box: visual overhang on each side is 40 * (pileScale - 1).
         float pileHalf = PileButtonSize * 0.5f;
-        float pileVisualHalf = pileHalf * PileScale;
+        float pileVisualHalf = pileHalf * pileScale;
         float edgeMargin = 18f;
 
         float drawCenterX = safe.Left + edgeMargin + pileVisualHalf;
@@ -368,28 +431,31 @@ public static class LandscapeLayoutMath
         // End Turn scales around its (110, 45) pivot inside a 220x90 box.
         float endHalfW = EndTurnWidth * 0.5f;
         float endHalfH = EndTurnHeight * 0.5f;
-        float endVisHalfW = endHalfW * EndTurnScale;
-        float endVisHalfH = endHalfH * EndTurnScale;
-        float endCenterX = safe.Right - edgeMargin - endVisHalfW;
-        float endCenterY = drawCenterY - pileVisualHalf - 16f - endVisHalfH;
+        float endTargetScale = ScaleForPhone(1f, 1.15f, p);
+        float endSlotHalfW = endHalfW * endTargetScale;
+        float endSlotHalfH = endHalfH * endTargetScale;
+        float endCenterX = safe.Right - edgeMargin - endSlotHalfW;
+        float endCenterY = drawCenterY - pileVisualHalf - 16f - endSlotHalfH;
         float endShowX = endCenterX - endHalfW;
         float endShowY = endCenterY - endHalfH;
-        float endLeftEdge = endCenterX - endVisHalfW;
+        float endLeftEdge = endCenterX - endSlotHalfW;
+        float targetHeight = Math.Max(safe.TouchTarget, 2f * endSlotHalfH);
 
         float exhaustCenterX = discardCenterX;
-        float exhaustCenterY = endCenterY - endVisHalfH - 18f - pileVisualHalf;
+        float exhaustCenterY = endCenterY - endSlotHalfH - 18f - pileVisualHalf;
         float exhaustShowX = exhaustCenterX - pileHalf;
         float exhaustShowY = exhaustCenterY - pileHalf;
 
         float energyHalf = EnergySize * 0.5f;
-        float energyVisHalf = energyHalf * EnergyScale;
+        float energyVisHalf = energyHalf * energyScale;
         float energyCenterX = safe.Left + edgeMargin + energyVisHalf + 4f;
         float energyCenterY = drawCenterY - pileVisualHalf - 16f - energyVisHalf;
         float energyX = energyCenterX - energyHalf;
         float energyY = energyCenterY - energyHalf;
 
-        float starX = energyCenterX + energyVisHalf + 14f;
-        float starY = energyCenterY - 40f;
+        float starSize = StarSize * starScale;
+        float starX = energyCenterX + energyVisHalf + 8f;
+        float starY = energyCenterY - starSize * 0.5f;
 
         float foolX = safe.Left + edgeMargin;
         float foolY = Math.Max(RelicBandBottom + 16f, energyCenterY - energyVisHalf - 160f);
@@ -398,7 +464,8 @@ public static class LandscapeLayoutMath
         float pingShowY = Math.Max(RelicBandBottom + 16f, exhaustCenterY - pileVisualHalf - 34f - 70f);
 
         // Hand spans between the bottom-left and bottom-right corner piles, with extra clearance from Energy/EndTurn.
-        float handLeft = Math.Max(drawCenterX + pileVisualHalf + 26f, energyCenterX + energyVisHalf + (hasStarCounter ? 96f : 18f));
+        float countersRight = hasStarCounter ? starX + starSize : energyCenterX + energyVisHalf;
+        float handLeft = Math.Max(drawCenterX + pileVisualHalf + 26f, countersRight + (hasStarCounter ? 10f : 18f));
         float handRight = Math.Min(discardCenterX - pileVisualHalf - 26f, endLeftEdge - 14f);
         if (handRight - handLeft < 720f)
         {
@@ -418,19 +485,20 @@ public static class LandscapeLayoutMath
             ExhaustShowX: exhaustShowX,
             ExhaustShowY: exhaustShowY,
             ExhaustHideX: safe.CanvasWidth + 120f,
-            PileScale: PileScale,
+            PileScale: pileScale,
             EnergyX: energyX,
             EnergyY: energyY,
-            EnergyScale: EnergyScale,
+            EnergyScale: energyScale,
             StarX: starX,
             StarY: starY,
-            StarScale: StarScale,
+            StarScale: starScale,
             FoolX: foolX,
             FoolY: foolY,
             EndTurnShowX: endShowX,
             EndTurnShowY: endShowY,
             EndTurnHideX: safe.CanvasWidth + 120f,
-            EndTurnScale: EndTurnScale,
+            EndTurnScale: endTurnScale,
+            EndTurnTarget: new UiRect(endLeftEdge, endCenterY - targetHeight * 0.5f, 2f * endSlotHalfW, targetHeight),
             PingShowX: pingShowX,
             PingShowY: pingShowY,
             PingHideX: safe.CanvasWidth + 120f,
@@ -493,13 +561,19 @@ public static class LandscapeLayoutMath
 
     public static float LandscapeHandCardScale(int count) => count switch
     {
-        <= 5 => 0.86f,
-        6 => 0.84f,
-        7 => 0.82f,
-        8 => 0.80f,
-        9 => 0.78f,
-        _ => 0.76f,
+        <= 5 => 0.82f,
+        6 => 0.80f,
+        7 => 0.78f,
+        8 => 0.76f,
+        9 => 0.74f,
+        _ => 0.72f,
     };
+
+    public static float LandscapeHandCardScale(int count, LandscapeSafeBounds safe)
+    {
+        float phone = LandscapeHandCardScale(count);
+        return ScaleForPhone(Math.Min(0.74f, phone), phone, safe.PhoneScaleFactor);
+    }
 
     /// <summary>
     /// The part of a resting card that shows above the bottom edge while the hand is tucked: the cost, title, art and type
@@ -532,8 +606,8 @@ public static class LandscapeLayoutMath
             return new PortraitCardSlot(0f, -(safe.CanvasHeight - handBottomY) - CardHeight * 0.36f, LandscapeHandCardScale(1), 0f, 0);
 
         int safeIndex = Math.Clamp(index, 0, count - 1);
-        float scale = LandscapeHandCardScale(count);
-        float maxAngle = count <= 1 ? 0f : tucked ? (count <= 5 ? 5f : 7f) : (count <= 5 ? 3.5f : 4.5f);
+        float scale = LandscapeHandCardScale(count, safe);
+        float maxAngle = tucked ? TuckedAngle(count) : count <= 1 ? 0f : count <= 5 ? 3.5f : 4.5f;
         float t = count <= 1 ? 0f : (safeIndex - (count - 1) * 0.5f) / ((count - 1) * 0.5f);
         float angle = t * maxAngle;
 
@@ -546,15 +620,17 @@ public static class LandscapeLayoutMath
 
         float desiredPitch = tucked ? CardWidth * scale * TuckedPitchFraction : CardWidth * scale + 10f;
         float halfSpan = Math.Min(usableHalfSpan, (count - 1) * desiredPitch * 0.5f);
+        float slack = usableHalfSpan - halfSpan;
+        bandCenterX += Math.Clamp(safe.CenterX - bandCenterX, -slack, slack);
         float x = (bandCenterX - containerOriginX) + t * halfSpan;
 
         // Account for card height + slight rotation so the lowest corner of outer cards stays above handBottomY.
         float rad = maxAngle * MathF.PI / 180f;
         float rotatedHalfH = scale * (CardHeight * 0.5f * MathF.Cos(rad) + CardWidth * 0.5f * MathF.Sin(rad));
-        float archDrop = count <= 1 ? 0f : tucked ? 18f : 8f;
+        float archDrop = tucked ? TuckedArch(count, safe) : count <= 1 ? 0f : 8f;
         float bottomFromCanvasEnd = safe.CanvasHeight - handBottomY;
         float wholeLocalY = -(bottomFromCanvasEnd + rotatedHalfH + archDrop);
-        float restLocalY = tucked ? CardHeight * scale * (0.5f - TuckedVisibleFraction) - archDrop : wholeLocalY;
+        float restLocalY = tucked ? CardHeight * scale * 0.5f - TuckedHeight(count, scale, safe) - archDrop : wholeLocalY;
         float baseLocalY = restLocalY + t * t * archDrop;
         float y = playable ? baseLocalY - 6f : baseLocalY;
 
@@ -574,43 +650,36 @@ public static class LandscapeLayoutMath
         return new PortraitCardSlot(x, y, scale, angle, 0);
     }
 
-    /// <summary>Scale of a card raised by a tap for reading: the game's 21 unit rules text then reads at 11 points.</summary>
-    public const float ReadingCardScale = 1.55f;
-
-    /// <summary>
-    /// A card a tap raised out of the tucked hand, sized for reading its rules. It stands on the tucked strips, so its
-    /// neighbours can still be tapped, and below the top bar, shrinking only if that space is short. When it would cover an
-    /// enemy's intent it moves sideways to the nearest place clear of every intent. <paramref name="raisedLocalX"/> and the
-    /// result are in <c>CardHolderContainer</c>-local coordinates (origin at the bottom-centre of the canvas);
-    /// <paramref name="avoid"/> is in canvas coordinates.
-    /// </summary>
-    public static PortraitCardSlot ComputeReadingCardSlot(
-        int count, float raisedLocalX, LandscapeSafeBounds safe, IReadOnlyList<UiRect> avoid)
+    private static float TuckedArch(int count, LandscapeSafeBounds safe)
     {
-        float handScale = LandscapeHandCardScale(Math.Max(1, count));
-        float archDrop = count <= 1 ? 0f : 18f;
-        float stripTop = safe.CanvasHeight - (CardHeight * handScale * TuckedVisibleFraction + archDrop + 6f);
-        float bottom = stripTop - 8f;
-        float top = TopBarBgBottom + 8f;
-        float scale = Math.Min(ReadingCardScale, (bottom - top) / CardHeight);
-        top = bottom - CardHeight * scale;
-        float halfW = PortraitCombatMath.HandSlotHalfExtent(scale, 0f);
-        float originX = safe.CanvasWidth * 0.5f;
-        float minX = safe.Left + 12f + halfW;
-        float maxX = safe.Right - 12f - halfW;
-        float wanted = Math.Clamp(originX + raisedLocalX, minX, maxX);
+        if (count <= 1) return 0f;
+        float drop = count <= 5 ? 18f + (count - 2) * 6f : Math.Min(46f, 36f + (count - 5) * 3.5f);
+        return ScaleForPhone(18f, drop, safe.PhoneScaleFactor);
+    }
 
-        bool Clear(float cx) => avoid.All(r =>
-            cx + halfW <= r.X || cx - halfW >= r.X + r.Width || bottom <= r.Y || top >= r.Y + r.Height);
-        float x = wanted;
-        if (!Clear(wanted))
-        {
-            const float gap = 8f;
-            IEnumerable<float> candidates = avoid.SelectMany(r => new[] { r.X - gap - halfW, r.X + r.Width + gap + halfW })
-                .Where(cx => cx >= minX && cx <= maxX && Clear(cx));
-            x = candidates.OrderBy(cx => Math.Abs(cx - wanted)).DefaultIfEmpty(wanted).First();
-        }
-        return new PortraitCardSlot(x - originX, bottom - CardHeight * scale * 0.5f - safe.CanvasHeight, scale, 0f, 0);
+    private static float TuckedAngle(int count) => count <= 1 ? 0f : count <= 5 ? 5f : 7f;
+
+    private static float TuckedHeight(int count, float scale, LandscapeSafeBounds safe)
+    {
+        // Both ends of a tilted card's top edge must leave room for a tap above the Home indicator.
+        float angle = TuckedAngle(count) * MathF.PI / 180f;
+        float drop = 0.5f * scale * (CardWidth * MathF.Sin(angle) + CardHeight * (1f - MathF.Cos(angle)));
+        return Math.Max(CardHeight * scale * TuckedVisibleFraction, safe.CanvasHeight - safe.Bottom + safe.TouchTarget + drop);
+    }
+
+    /// <summary>Baseline scale of a card raised by a tap on a 375 pt display.</summary>
+    public const float ReadingCardScale = PortraitCombatMath.ReadingCardScale;
+
+    public static PortraitCardSlot ComputeReadingCardSlot(
+        int count, float raisedLocalX, LandscapeSafeBounds safe, IReadOnlyList<UiRect> avoid,
+        IReadOnlyList<UiRect>? readouts = null)
+    {
+        float handScale = LandscapeHandCardScale(Math.Max(1, count), safe);
+        float stripTop = safe.CanvasHeight - (TuckedHeight(count, handScale, safe) + TuckedArch(count, safe) + 6f);
+        float top = Math.Max(safe.Top, TopBarBgBottom) + 8f;
+        var area = new UiRect(safe.Left + 16f, top, safe.Width - 32f, stripTop - 8f - top);
+        return PortraitCombatMath.PlaceReadingCard(raisedLocalX, safe.CanvasWidth, safe.CanvasHeight,
+            area, ReadingCardScaleFor(safe), avoid, readouts);
     }
 
     /// <summary>
@@ -647,26 +716,20 @@ public static class LandscapeLayoutMath
         return ComputeCombatStageLift(highestIntentTopY, relicsBottomY, clampedNeed);
     }
 
-    /// <summary>End Turn as drawn when shown: its 220x90 box scaled around the box's centre.</summary>
-    public static UiRect EndTurnRect(LandscapeCombatHudLayout hud)
-    {
-        float w = EndTurnWidth * hud.EndTurnScale, h = EndTurnHeight * hud.EndTurnScale;
-        return new UiRect(hud.EndTurnShowX + EndTurnWidth * 0.5f - w * 0.5f, hud.EndTurnShowY + EndTurnHeight * 0.5f - h * 0.5f, w, h);
-    }
-
     /// <summary>
     /// How far to slide the enemies left, and then lift the stage further, so every enemy health bar and intent
     /// (<paramref name="enemyParts"/>, placed as they will be drawn before any slide) keeps <paramref name="clearance"/> from
-    /// End Turn. The slide stops where the left-most part would come within <paramref name="allyGap"/> of
+    /// End Turn and stays inside the right edge. The slide stops where the left-most part would come within <paramref name="allyGap"/> of
     /// <paramref name="allyRight"/>; the lift covers what the slide cannot.
     /// </summary>
     public static (float Shift, float ExtraLift) ComputeStageClearOfEndTurn(
-        IReadOnlyList<UiRect> enemyParts, UiRect endTurn, float allyRight, float clearance, float allyGap)
+        IReadOnlyList<UiRect> enemyParts, UiRect endTurn, float allyRight, float clearance, float allyGap, float safeRight)
     {
         if (enemyParts.Count == 0) return (0f, 0f);
         float keepRight = endTurn.X - clearance;
         float keepBottom = endTurn.Y - clearance;
         float wanted = enemyParts.Where(p => p.Bottom > keepBottom).Select(p => p.Right - keepRight).DefaultIfEmpty(0f).Max();
+        wanted = Math.Max(wanted, enemyParts.Max(p => p.Right) - safeRight + clearance);
         float room = enemyParts.Min(p => p.X) - (allyRight + allyGap);
         float shift = Math.Clamp(wanted, 0f, Math.Max(0f, room));
         float lift = enemyParts.Where(p => p.Right - shift > keepRight).Select(p => p.Bottom - keepBottom).DefaultIfEmpty(0f).Max();
@@ -679,23 +742,27 @@ public static class LandscapeLayoutMath
         float legendWidth,
         float legendHeight)
     {
-        float pillX = safe.Right - MapLegendPillWidth - 18f;
-        float pillY = Math.Max(safe.Top + 12f, topBarHeight + 12f);
+        float p = safe.PhoneScaleFactor;
+        float pillWidth = MathF.Round(ScaleForPhone(148f, MapLegendPillWidth, p));
+        float pillHeight = MathF.Round(ScaleForPhone(64f, MapLegendPillHeight, p));
+        float maxScale = ScaleForPhone(1.0f, MapLegendMaxScale, p);
+        float pillX = safe.Right - pillWidth - 18f;
+        float pad = Math.Max(0f, (safe.TouchTarget - pillHeight) * 0.5f);
+        float pillY = Math.Max(safe.Top, topBarHeight) + 8f + pad;
 
-        float availableHeight = Math.Max(120f, safe.Bottom - (pillY + MapLegendPillHeight + 12f) - 12f);
+        float legendBottom = MapLegendBottom(safe);
+        float drawerY = pillY + pillHeight + pad + 6f;
+        float availableHeight = Math.Max(120f, legendBottom - drawerY);
         float availableWidth = Math.Max(120f, safe.Width * 0.36f);
-        float scale = MapLegendMaxScale;
+        float scale = maxScale;
         if (legendHeight > 1f) scale = Math.Min(scale, availableHeight / legendHeight);
         if (legendWidth > 1f) scale = Math.Min(scale, availableWidth / legendWidth);
-        scale = Math.Clamp(scale, 0.9f, MapLegendMaxScale);
+        scale = Math.Clamp(scale, 0.9f, maxScale);
 
         float scaledW = legendWidth * scale;
-        float scaledH = legendHeight * scale;
         float drawerX = Math.Clamp(safe.Right - scaledW - 16f, safe.Left + 12f, safe.Right - scaledW - 8f);
-        float drawerY = Math.Min(pillY + MapLegendPillHeight + 10f, safe.Bottom - scaledH - 10f);
-        drawerY = Math.Max(safe.Top + topBarHeight + 8f, drawerY);
 
-        return new LandscapeMapLegendMetrics(pillX, pillY, MapLegendPillWidth, MapLegendPillHeight, drawerX, drawerY, scale);
+        return new LandscapeMapLegendMetrics(pillX, pillY, pillWidth, pillHeight, drawerX, drawerY, scale);
     }
 
     /// <summary>
@@ -707,12 +774,13 @@ public static class LandscapeLayoutMath
         float legendHeight,
         float rowHeight,
         int rows,
-        float safeBottom)
+        float legendBottomLimit,
+        float touchTarget = MinTarget)
     {
         if (rows <= 0 || legend.DrawerScale < 0.01f) return rowHeight;
-        float spare = Math.Max(0f, safeBottom - 10f - (legend.DrawerY + legendHeight * legend.DrawerScale));
+        float spare = Math.Max(0f, legendBottomLimit - 10f - (legend.DrawerY + legendHeight * legend.DrawerScale));
         float grown = rowHeight + spare / legend.DrawerScale / rows;
-        return Math.Clamp(grown, rowHeight, Math.Max(rowHeight, MinTarget / legend.DrawerScale));
+        return Math.Clamp(grown, rowHeight, Math.Max(rowHeight, touchTarget / legend.DrawerScale));
     }
 
     /// <summary>
@@ -745,7 +813,15 @@ public static class LandscapeLayoutMath
         return Math.Max(0f, half);
     }
 
-    public static float ShopDetailColumnWidth(float safeWidth) => Math.Min(500f, safeWidth * 0.24f);
+    public static float ShopDetailColumnWidth(float safeWidth)
+    {
+        // The game's 359-unit tip contains 22-unit rules. Both insets come out of this column.
+        const float minimum = 36f + 359f * MinReadableFontUnits / 22f;
+        return Math.Clamp(safeWidth * 0.28f, minimum, 570f);
+    }
+
+    public static float ShopDetailColumnWidth(LandscapeSafeBounds safe) =>
+        safe.IsDesktopSized ? 0f : ShopDetailColumnWidth(safe.Width);
 
     public static LandscapeShopBuyDock ComputeShopBuyDock(
         float safeLeft,
@@ -759,19 +835,13 @@ public static class LandscapeLayoutMath
         float topBand = RelicBandBottom)
     {
         float x = safeLeft + 16f;
-        float columnWidth = Math.Max(180f, ShopDetailColumnWidth(safeWidth) - 48f);
+        float columnWidth = Math.Max(180f, ShopDetailColumnWidth(safeWidth) - 36f);
         float clampedWidth = Math.Min(buttonWidth, columnWidth);
         float top = Math.Max(safeTop + 12f, topBand + 12f);
-        float bottom = Math.Min(safeBottom, (backTopY ?? safeBottom) - 16f);
-        if (hasCardDetail)
-        {
-            float detailH = Math.Clamp(bottom - top - buttonHeight - 12f, 1f, 430f);
-            var detail = new UiRect(x, top, columnWidth, detailH);
-            var buy = new UiRect(x, top + detailH + 12f, clampedWidth, buttonHeight);
-            return new LandscapeShopBuyDock(buy, detail);
-        }
+        float bottom = Math.Min(safeBottom, (backTopY ?? safeBottom) - 24f);
         float buyY = Math.Max(top, bottom - buttonHeight);
-        return new LandscapeShopBuyDock(new UiRect(x, buyY, clampedWidth, buttonHeight), null);
+        UiRect? detail = hasCardDetail ? new UiRect(x, top, columnWidth, Math.Max(1f, buyY - top - 12f)) : null;
+        return new LandscapeShopBuyDock(new UiRect(x, buyY, clampedWidth, buttonHeight), detail);
     }
 
     public static LandscapeShopMetrics ComputeShopLayout(
@@ -785,12 +855,13 @@ public static class LandscapeLayoutMath
         float topBand)
     {
         float contentWidth = Math.Max(1f, contentRight - contentLeft);
-        float detailReserve = ShopDetailColumnWidth(safe.Width);
+        float detailReserve = ShopDetailColumnWidth(safe);
         float availW = Math.Max(1f, safe.Width - detailReserve - 24f);
         float visualTop = Math.Max(safe.Top + topBand + 8f, topBand + 8f);
         float availH = Math.Max(300f, safe.Bottom - visualTop - 12f);
 
-        float scale = Math.Min(1.24f, Math.Min(availW / contentWidth, availH / Math.Max(1f, contentHeight)));
+        float maxScale = ScaleForPhone(1.0f, 1.12f, safe.PhoneScaleFactor);
+        float scale = Math.Min(maxScale, Math.Min(availW / contentWidth, availH / Math.Max(1f, contentHeight)));
         float contentCenterX = (contentLeft + contentRight) * 0.5f;
         float targetCenterX = safe.Left + detailReserve + availW * 0.5f;
         float canvasCenterX = safe.CanvasWidth * 0.5f;
@@ -800,7 +871,7 @@ public static class LandscapeLayoutMath
         float pivotY = PortraitBetweenMath.PivotForVisualTop(openY, contentTop, visualTop, scale);
 
         float backX = safe.Left + 24f;
-        float backY = safe.Bottom - 120f;
+        float backY = safe.Bottom - 116f;
 
         return new LandscapeShopMetrics(scale, visualTop, contentCenterX, pivotY, offsetLeft, offsetRight, backX, backY);
     }
@@ -811,12 +882,12 @@ public static class LandscapeLayoutMath
     public const int RewardRowFontSize = 24;
 
     /// <summary>
-    /// The loot rows at the panel's scale: each row grows until it is a full touch target tall on screen (its text then
-    /// reads at about 12 points), and never shrinks below the game's size.
+    /// The loot rows at the panel's scale: each row grows until it is a touch target tall on screen, and never shrinks below
+    /// the game's size.
     /// </summary>
-    public static LandscapeRewardRows ComputeRewardRows(float panelScale)
+    public static LandscapeRewardRows ComputeRewardRows(float panelScale, float touchTarget = MinTarget)
     {
-        float grow = panelScale > 0.01f ? Math.Max(1f, MinTarget / (RewardRowHeight * panelScale)) : 1f;
+        float grow = panelScale > 0.01f ? Math.Max(1f, touchTarget / (RewardRowHeight * panelScale)) : 1f;
         float width = MathF.Ceiling(RewardRowWidth * grow);
         return new LandscapeRewardRows(
             grow, width, MathF.Ceiling(RewardRowHeight * grow), (int)MathF.Ceiling(RewardRowFontSize * grow), width - RewardRowWidth);
@@ -826,9 +897,10 @@ public static class LandscapeLayoutMath
     {
         float availH = Math.Max(200f, safe.Bottom - topBand - 24f);
         float availW = Math.Max(300f, safe.Width - 260f);
-        float byH = panelHeight > 1f ? availH / panelHeight : 1.35f;
-        float byW = panelWidth > 1f ? availW / panelWidth : 1.35f;
-        return Math.Clamp(Math.Min(byH, byW), 1.05f, 1.35f);
+        float maxScale = ScaleForPhone(1.0f, 1.18f, safe.PhoneScaleFactor);
+        float byH = panelHeight > 1f ? availH / panelHeight : maxScale;
+        float byW = panelWidth > 1f ? availW / panelWidth : maxScale;
+        return Math.Clamp(Math.Min(byH, byW), 1.0f, maxScale);
     }
 
     /// <summary>
@@ -888,8 +960,8 @@ public static class LandscapeLayoutMath
         return visibleBottom - contentHeight;
     }
 
-    /// <summary>Cards across a landscape card grid (deck, piles, choosing cards), each large enough to read.</summary>
-    public const int CardGridColumns = 5;
+    /// <summary>Cards across a landscape card grid (deck, piles, choosing cards).</summary>
+    public const int CardGridColumns = 6;
 
     /// <summary>The game's card grid column pitch at scale 1, in grid units.</summary>
     public const float CardGridColumnPitch = 270f;
@@ -910,7 +982,8 @@ public static class LandscapeLayoutMath
         // The game fits as many columns as the scroll width holds; aim half a column past the target so a small
         // difference in the game's spacing cannot add or drop one.
         float virtualWidth = CardGridColumnPitch * (CardGridColumns + 0.5f) + scrollInsetLeft + scrollInsetRight;
-        float scale = Math.Clamp(width / virtualWidth, 0.94f, 1.4f);
+        float maxScale = ScaleForPhone(1.0f, 1.12f, safe.PhoneScaleFactor);
+        float scale = Math.Clamp(width / virtualWidth, 0.78f, maxScale);
         // Deck view places SortingOptions at local y=86 inside ScrollContainer; start the grid so
         // SortingOptions lands right below the active relic rows.
         float relicClearTop = Math.Max(RelicBandBottom, topBand);
@@ -930,12 +1003,13 @@ public static class LandscapeLayoutMath
             SortRowHeight: sortRowHeight);
     }
 
-    public const float SettingsSideMargin = 188f;
+    public const float SettingsSideMargin = 224f;
 
     public static LandscapeSettingsMetrics ComputeSettings(LandscapeSafeBounds safe, bool inRun)
     {
-        const float scale = 1.32f;
-        const float tabsHeight = 96f;
+        float p = safe.PhoneScaleFactor;
+        float scale = ScaleForPhone(1.0f, 1.14f, p);
+        float tabsHeight = MathF.Round(ScaleForPhone(72f, 82f, p));
         float tabsTop = inRun ? TopBarHeight + 18f : safe.Top + 34f;
         float tabsWidth = Math.Min(1260f, safe.Width - 64f);
         float tabsLeft = safe.CenterX - tabsWidth * 0.5f;
@@ -977,7 +1051,8 @@ public static class LandscapeLayoutMath
         int count = Math.Max(1, buttonCount);
         float rawHeight = count * buttonHeight + Math.Max(0, count - 1) * separation;
         float availHeight = Math.Max(240f, safe.Bottom - (TopBarHeight + 140f) - 24f);
-        return Math.Clamp(availHeight / rawHeight, 1.0f, 1.45f);
+        float maxScale = ScaleForPhone(1.0f, 1.18f, safe.PhoneScaleFactor);
+        return Math.Clamp(availHeight / rawHeight, 0.9f, maxScale);
     }
 
     public static LandscapeChooseCardMetrics ComputeChooseCardLayout(
@@ -991,7 +1066,7 @@ public static class LandscapeLayoutMath
         const float choiceBannerBottomOffset = 172f;
         const float choiceHolderScale = 0.8f;
         const float choiceCardSpacing = 340f;
-        const float maxCardVisualScale = 1.30f;
+        float maxCardVisualScale = ScaleForPhone(1.0f, 1.16f, safe.PhoneScaleFactor);
         const float peekWidth = 128f;
 
         float availW = Math.Max(300f, safe.Width - 2f * sideMargin);
@@ -1001,8 +1076,9 @@ public static class LandscapeLayoutMath
         float cardsTop = (bannerBottomDesktop - bannerLift) + 22f;
 
         float buttonsBottom = safe.Bottom - 16f;
-        float buttonsTop = buttonsBottom - MinTarget;
-        float buttonsCentreY = buttonsTop + MinTarget * 0.5f;
+        float buttonBandHeight = safe.TouchTarget;
+        float buttonsTop = buttonsBottom - buttonBandHeight;
+        float buttonsCentreY = buttonsTop + buttonBandHeight * 0.5f;
         float availH = Math.Max(220f, buttonsTop - 22f - cardsTop);
 
         int count = Math.Max(1, cardCount);
@@ -1040,14 +1116,22 @@ public static class LandscapeLayoutMath
         float height,
         float parentScale = 1f)
     {
+        float maxOnScreen = ScaleForPhone(1.0f, 1.32f, safe.PhoneScaleFactor);
         float onScreen = Math.Min(
-            1.78f,
+            maxOnScreen,
             Math.Min((safe.Width - 72f) / Math.Max(1f, width), (safe.Height - 48f) / Math.Max(1f, height)));
         return Math.Max(0.5f, onScreen / Math.Max(0.01f, parentScale));
     }
 
-    public static float ComputePotionPopupScale(float buttonHeight, float parentScaleY) =>
-        Math.Clamp(MinTarget / (Math.Max(1f, buttonHeight) * Math.Max(0.01f, parentScaleY)), 1f, 1.6f);
+    public static float ComputePotionPopupScale(
+        float buttonHeight,
+        float parentScaleY,
+        float touchTarget = MinTarget,
+        float phoneScaleFactor = 1f)
+    {
+        float maxScale = ScaleForPhone(1.0f, 1.24f, phoneScaleFactor);
+        return Math.Clamp(touchTarget / (Math.Max(1f, buttonHeight) * Math.Max(0.01f, parentScaleY)), 1f, maxScale);
+    }
 
     /// <summary>
     /// Computes the two-column landscape Main Menu geometry: the logo shifts slightly down and left
@@ -1056,19 +1140,21 @@ public static class LandscapeLayoutMath
     /// </summary>
     public static LandscapeMainMenuMetrics ComputeMainMenuLayout(LandscapeSafeBounds safe, int visibleCount)
     {
+        float p = safe.PhoneScaleFactor;
         int count = Math.Max(1, visibleCount);
         float topBand = Math.Max(safe.Top + 84f, 84f);
         float bottomBand = safe.Bottom - 24f;
         float availH = Math.Max(240f, bottomBand - topBand);
-        float rowH = Math.Clamp(availH / count, 86f, MinTarget);
-        int fontSize = rowH >= 92f ? 44 : 40;
+        float maxRowH = ScaleForPhone(56f, 92f, p);
+        float rowH = Math.Clamp(availH / count, 64f, maxRowH);
+        int fontSize = rowH >= 80f ? 36 : 32;
         float totalH = count * rowH;
 
         float canvasCenterX = safe.CanvasWidth * 0.5f;
         float canvasCenterY = safe.CanvasHeight * 0.5f;
         float bandCenterY = (topBand + bottomBand) * 0.5f;
 
-        const float menuWidth = 460f;
+        const float menuWidth = 420f;
         // Place the button column between the shifted logo (left half) and the Spire tower (right quarter).
         float desiredMenuCenterX = Math.Clamp(safe.CenterX + 185f, safe.Left + 920f, safe.Right - menuWidth * 0.5f - 28f);
         float menuLeft = desiredMenuCenterX - menuWidth * 0.5f;
@@ -1090,8 +1176,8 @@ public static class LandscapeLayoutMath
     }
 
     /// <summary>
-    /// Computes the scale and center shift for the Singleplayer and Multiplayer Host mode card strip,
-    /// sizing from the visible cards rather than their full-screen container and clearing the left Back button.
+    /// Computes the proportional scale and center shift for the Singleplayer and Multiplayer Host mode card strip.
+    /// Places cards beside the left Back button when width allows, or centered above bottom-left Back when narrow.
     /// </summary>
     public static LandscapeModeSubmenuMetrics ComputeModeSubmenuLayout(
         LandscapeSafeBounds safe,
@@ -1103,16 +1189,27 @@ public static class LandscapeLayoutMath
     {
         float rawW = Math.Max(1f, contentWidth);
         float rawH = Math.Max(1f, contentHeight);
-        float minLeft = safe.Left + leftReserve;
-        float maxRight = Math.Max(minLeft + 200f, safe.Right - rightMargin);
-        float availW = maxRight - minLeft;
-        float availH = Math.Max(360f, safe.Height - 2f * verticalMargin);
+        float maxScale = ScaleForPhone(1.0f, 1.14f, safe.PhoneScaleFactor);
 
-        float scale = Math.Clamp(Math.Min(availW / rawW, availH / rawH), 0.72f, 1.28f);
+        float minLeft = safe.Left + leftReserve;
+        float availW = Math.Max(1f, safe.Right - rightMargin - minLeft);
+        float availH = Math.Max(1f, safe.Height - 2f * verticalMargin);
+        float scaleBeside = Math.Min(Math.Min(availW / rawW, availH / rawH), maxScale);
+
+        float topY = safe.Top + verticalMargin;
+        float backTopLimit = safe.Bottom - 132f;
+        float availAboveW = Math.Max(1f, safe.Width - 2f * rightMargin);
+        float availAboveH = Math.Max(1f, backTopLimit - topY);
+        float scaleAbove = Math.Min(Math.Min(availAboveW / rawW, availAboveH / rawH), maxScale);
+
+        bool useAboveBack = availW < rawW && scaleAbove > scaleBeside + 0.01f;
+        float scale = useAboveBack ? scaleAbove : scaleBeside;
         float drawnW = rawW * scale;
         float drawnH = rawH * scale;
-        float targetCenterX = Math.Clamp(safe.CenterX, minLeft + drawnW * 0.5f, maxRight - drawnW * 0.5f);
-        float targetCenterY = Math.Clamp(safe.CenterY, safe.Top + verticalMargin + drawnH * 0.5f, safe.Bottom - verticalMargin - drawnH * 0.5f);
+        float targetCenterX = useAboveBack
+            ? safe.CenterX
+            : Math.Clamp(safe.CenterX, minLeft + drawnW * 0.5f, minLeft + drawnW * 0.5f + Math.Max(0f, availW - drawnW));
+        float targetCenterY = useAboveBack ? (topY + backTopLimit) * 0.5f : safe.CenterY;
 
         return new LandscapeModeSubmenuMetrics(
             Scale: scale,
@@ -1137,10 +1234,12 @@ public static class LandscapeLayoutMath
         float rawInfoHeight,
         bool ascensionVisible)
     {
+        float p = safe.PhoneScaleFactor;
+        float maxCharScale = ScaleForPhone(1.0f, 1.24f, p);
         float maxCharW = Math.Max(400f, safe.Width - 520f);
         float charScale = rawCharRowWidth > 1f
-            ? Math.Clamp(maxCharW / rawCharRowWidth, 0.96f, 1.58f)
-            : 1.50f;
+            ? Math.Clamp(maxCharW / rawCharRowWidth, 0.90f, maxCharScale)
+            : maxCharScale;
         float charHeight = (rawCharRowHeight > 1f ? rawCharRowHeight : 154f) * charScale;
         float charBottom = safe.Bottom - 16f;
         float charTop = charBottom - charHeight;
@@ -1154,7 +1253,7 @@ public static class LandscapeLayoutMath
         float infoLimitBottom = ascensionVisible ? ascTop - 20f : charTop - 24f;
         float infoAvailH = Math.Max(220f, infoLimitBottom - infoY);
         float baseInfoH = rawInfoHeight > 1f ? rawInfoHeight : 400f;
-        float infoScale = Math.Clamp(infoAvailH / baseInfoH, 0.85f, 1.14f);
+        float infoScale = Math.Clamp(infoAvailH / baseInfoH, 0.85f, ScaleForPhone(1.0f, 1.06f, p));
 
         return new LandscapeCharSelectMetrics(
             CharButtonsScale: charScale,
@@ -1166,6 +1265,31 @@ public static class LandscapeLayoutMath
             InfoPanelY: infoY,
             InfoPanelScale: infoScale,
             CornerButtonBottomY: safe.Bottom - 18f);
+    }
+
+    public static LandscapeCornerButtonPlacement ComputeCornerButtonPlacement(
+        float gameShowX,
+        float gameShowY,
+        float gameHideX,
+        float buttonHeight,
+        bool rightEdge,
+        LandscapeSafeBounds safe,
+        float? targetBottomY = null)
+    {
+        float showX = rightEdge
+            ? gameShowX - (safe.CanvasWidth - safe.Right)
+            : gameShowX + safe.Left;
+        float height = Math.Max(1f, buttonHeight);
+        float maxShowY = safe.Bottom - 12f - height;
+        float showY = targetBottomY is { } bottomY
+            ? Math.Min(bottomY - height, maxShowY)
+            : Math.Min(gameShowY, maxShowY);
+        float hideOffsetX = gameHideX - gameShowX;
+        // Keep disabled buttons off the physical canvas when Full Screen shifts ShowX inward.
+        float hideX = rightEdge
+            ? Math.Max(gameHideX, showX + hideOffsetX)
+            : Math.Min(gameHideX, showX + hideOffsetX);
+        return new LandscapeCornerButtonPlacement(showX, showY, hideX);
     }
 
     /// <summary>

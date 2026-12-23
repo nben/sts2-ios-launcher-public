@@ -30,7 +30,7 @@ GAME_FILES = ROOT / "analysis/game-files"
 # The iPhone 11 Pro simulator comes first (a small, common screen); the iPhone 18 Pro is the fallback.
 # STS2_SIMULATOR=<name> picks another one.
 DEVICE_NAMES = (os.environ["STS2_SIMULATOR"],) if os.environ.get("STS2_SIMULATOR") else ("iPhone 11 Pro", "iPhone 18 Pro")
-MINIMUM_OS, SDK_VERSION = "15.0", "27.0"
+MINIMUM_OS = "15.0"
 SHIM_SOURCE = HERE / "simulator_metal_shim.m"
 SHIM_NAME = "libsts2_simulator_metal.dylib"
 
@@ -173,10 +173,11 @@ def build_shim(app: Path) -> None:
     )
 
 
-def retag(path: Path) -> None:
+def retag(path: Path, sdk_version: str) -> None:
     temporary = path.with_name(path.name + ".simulator")
     subprocess.run(
-        ["vtool", "-arch", "arm64", "-set-build-version", "iossim", MINIMUM_OS, SDK_VERSION, "-replace", "-output", str(temporary), str(path)],
+        ["vtool", "-arch", "arm64", "-set-build-version", "iossim", MINIMUM_OS, sdk_version,
+         "-replace", "-output", str(temporary), str(path)],
         check=True,
         capture_output=True,
     )
@@ -187,11 +188,18 @@ def retag(path: Path) -> None:
     temporary.replace(path)
 
 
-def edit_info(app: Path) -> None:
+def edit_info(app: Path) -> str:
     path = app / "Info.plist"
     info = plistlib.loads(path.read_bytes())
-    info |= {"CFBundleSupportedPlatforms": ["iPhoneSimulator"], "DTPlatformName": "iphonesimulator", "DTSDKName": f"iphonesimulator{SDK_VERSION}"}
+    # UIKit chooses the display bounds on iPhone Duo from the linked SDK.
+    sdk_version = info["DTSDKName"].removeprefix("iphoneos")
+    info |= {
+        "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+        "DTPlatformName": "iphonesimulator",
+        "DTSDKName": f"iphonesimulator{sdk_version}",
+    }
     path.write_bytes(plistlib.dumps(info))
+    return sdk_version
 
 
 def sign(path: Path) -> None:
@@ -208,15 +216,15 @@ def make_app() -> None:
     binaries = [path for path in APP.rglob("*") if path.is_file() and is_mach_o(path)]
     if not binaries:
         raise SimulatorError("The device app has no binaries.")
+    sdk_version = edit_info(APP)
     for binary in binaries:
-        retag(binary)
+        retag(binary, sdk_version)
     executable = APP / "FullGame"
     data = bytearray(executable.read_bytes())
     add_load_dylib(data, f"@rpath/{SHIM_NAME}")
     add_entitlements_section(data, simulator_entitlements(bundle_id()))
     executable.write_bytes(data)
     build_shim(APP)
-    edit_info(APP)
     for framework in sorted((APP / "Frameworks").iterdir()):
         sign(framework)
     sign(APP)

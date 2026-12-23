@@ -62,7 +62,7 @@ public sealed class GameInstallFlow
             // Only a real choice is asked. With one version to offer, the question is whether to download it.
             if (!normalUsable) return await ConfirmAndDownloadAsync(beta, installed, normal, "Stable", attempt);
             if (!betaUsable) return await ConfirmAndDownloadAsync(normal, installed, beta, "Beta", attempt);
-            bool chooseNormal = await AskAsync(GameInstallMessages.ChooseVersion, "Normal version", "Beta version", attempt);
+            bool chooseNormal = await AskAsync(GameInstallMessages.ChooseVersion, GameInstallMessages.StableLabel, GameInstallMessages.BetaLabel, attempt);
             return await ConfirmAndDownloadAsync(chooseNormal ? normal : beta, installed, null, null, attempt);
         }
         catch (Exception error) when (error is not OperationCanceledException || !attempt.IsCancellationRequested)
@@ -205,7 +205,7 @@ public sealed class GameInstallFlow
         {
             int percent = (int)(done * 100 / Math.Max(total, 1));
             if (Interlocked.Exchange(ref reported, percent) == percent) return;
-            Callable.From(() => { if (!attempt.IsCancellationRequested) _view.ShowProgress(GameInstallMessages.Progress(percent, wire * percent / 100, wire), percent / 100.0, canGoBack: true); }).CallDeferred();
+            Callable.From(() => { if (!attempt.IsCancellationRequested) _view.ShowProgress(GameInstallMessages.Progress(wire * percent / 100, wire), percent / 100.0, canGoBack: true); }).CallDeferred();
             if (percent % 10 == 0)
                 GD.Print($"Download: {percent}% after {clock.ElapsedMilliseconds} ms, at {DateTime.Now:HH:mm:ss}. Footprint {MemoryFootprint.Read().Current / Megabyte} MB, thermal state {DevicePower.ThermalState()}.");
         }, attempt);

@@ -29,6 +29,7 @@ internal static partial class PortraitProof
         if (portrait) await EnsurePortraitAsync(tree, game);
         else await EnsureLandscapeAsync(tree, game);
         object player = await StartProofRunAsync(tree, game, 0, false, false, false, shouldSave: true);
+        if (portrait) Call(player, "AddToMaxPotionCount", 4 - (int)Prop(player, "MaxPotionCount")!);
         object run = Prop(player, "RunState")!;
         object manager = StaticProp(GameType("MegaCrit.Sts2.Core.Runs.RunManager"), "Instance")!;
         Control map = (Control)StaticProp(GameType(ScreensNs + "Map.NMapScreen"), "Instance")!;
@@ -55,6 +56,16 @@ internal static partial class PortraitProof
             .OrderBy(p => Convert.ToInt32(Prop(Prop(p, "coord")!, "row"))).First();
         object shop = Children(fight).First(p => Kind(p) == "Shop");
         await (Task)Call(manager, "EnterMapCoord", Prop(fight, "coord"))!;
+        Control save = Descendants(tree.Root).OfType<Control>().First(c => c.GetType().Name == "NSaveIndicator" && c.IsVisibleInTree());
+        for (int frame = 0; frame < 180 && save.Modulate.A < 0.85f; frame++) await WaitFramesAsync(tree, 1);
+        var saved = save.GetNode<RichTextLabel>("Label");
+        Control bar = FindScreen(tree, "NTopBar")!;
+        Control boss = bar.GetNode<Control>("%BossIcon");
+        var targets = Descendants(bar).OfType<Control>().Where(c => c.IsVisibleInTree() &&
+            (c.GetType().Name == "NPotionHolder" || c.Name == "TopBarHp" || c.Name == "TopBarGold"));
+        await Check("sequence-save", save.Modulate.A >= 0.85f && saved.GetParsedText().Length > 0 &&
+            ScreenBounds(tree).Encloses(CanvasRectOf(saved)) && targets.Append(boss).All(c => !CanvasRectOf(saved).Intersects(TouchRectOf(c))),
+            $"alpha={save.Modulate.A:F2} label={CanvasRect(saved)} boss={CanvasRect(boss)}");
         await WaitFramesAsync(tree, 150);
         DismissFtues(tree, Sts2);
         List<Control> enemies = GetLivingEnemyNodes(tree);
@@ -64,34 +75,34 @@ internal static partial class PortraitProof
         await SetPlayerEnergyAsync(Sts2, player, 9m);
         await WaitFramesAsync(tree, 70);
 
-        async Task<Vector2> HoldStrike()
+        async Task<Vector2> AimStrike()
         {
             Control strike = HandHolders(tree)[0];
             Vector2 from = PointOnCard(strike, 0.12f, 0.4f);
-            Vector2 lifted = from - new Vector2(0, 70);
+            Vector2 offTarget = tree.Root.GetVisibleRect().Size * new Vector2(0.12f, 0.28f);
             SendTouch(tree, from, pressed: true);
             await WaitFramesAsync(tree, 3);
-            for (int i = 1; i <= 5; i++)
-            {
-                SendTouchDrag(tree, from.Lerp(lifted, i / 5f), from.Lerp(lifted, (i - 1) / 5f));
-                await WaitFramesAsync(tree, 2);
-            }
-            if (HeldHolder(tree) != strike) throw new InvalidOperationException("The touch did not hold its Strike.");
-            return lifted;
+            await MoveTouchAsync(tree, from, offTarget);
+            if (HeldHolder(tree) != strike || !IsTargeting()) throw new InvalidOperationException("The touch did not aim its Strike.");
+            return offTarget;
         }
         int handSize = HandHolders(tree).Count, energy = EnergyOf(player);
         bool Unspent() => energy == EnergyOf(player) && HandHolders(tree).Count == handSize && enemies.All(e => CreatureHp(e) == 1);
-        Vector2 held = await HoldStrike();
-        await BackgroundStepAsync(tree, "sequence-drag-held", $"energy={energy} hand={handSize}", results);
+        var readouts = IntentReadouts(tree);
+        Vector2 held = await AimStrike();
+        await BackgroundStepAsync(tree, "sequence-drag-held", $"energy={energy} hand={handSize} {CheckAimReadouts(tree, readouts)}", results);
         SendTouch(tree, held, pressed: false);
         await WaitFramesAsync(tree, 45);
+        CheckReadoutsRestored(readouts);
         await Check("sequence-drag-return", Unspent() && !InCardPlay(tree), $"energy={EnergyOf(player)} hand={HandHolders(tree).Count}");
-        await HoldStrike();
+        await AimStrike();
+        CheckAimReadouts(tree, readouts);
         await TogglePortraitMidRunAsync(tree, Sts2, !portrait);
         await WaitFramesAsync(tree, 40);
         bool rotated = SafeAreaCanvas.IsPortrait != portrait;
         SendTouch(tree, tree.Root.GetVisibleRect().Size * new Vector2(0.5f, 0.98f), pressed: false);
         await WaitFramesAsync(tree, 40);
+        CheckReadoutsRestored(readouts);
         await Check("sequence-drag-rotated", rotated && Unspent() && !InCardPlay(tree),
             $"portrait={SafeAreaCanvas.IsPortrait} energy={EnergyOf(player)} hand={HandHolders(tree).Count}");
         await TogglePortraitMidRunAsync(tree, Sts2, portrait);
@@ -115,6 +126,22 @@ internal static partial class PortraitProof
         await Check("sequence-gold", amount > 0 && Gold() == before + amount, $"offered={amount} gold={before}->{Gold()}");
         Control offer = (await OpenCardRewardAsync(tree, rewards))!;
         List<Control> cards = RewardCards(offer);
+        if (cards.FirstOrDefault(c => Prop(Prop(c, "CardModel")!, "Type")?.ToString() == "Power") is { } power)
+        {
+            if (FindScreen(tree, "NPowerCardFtue") == null)
+            {
+                ShowFtue("NPowerCardFtue", power);
+                await WaitFramesAsync(tree, 70);
+            }
+            Control intro = FindScreen(tree, "NPowerCardFtue") ?? throw new InvalidOperationException("Power tutorial missing.");
+            Rect2 card = CanvasRectOf(power.GetNode<Control>("%Hitbox"));
+            Rect2 popup = CanvasRectOf(intro.GetNode<Control>("FtuePopup"));
+            var button = intro.GetNode<Control>("FtuePopup/FtueConfirmButton");
+            await Check("sequence-power", !card.Intersects(popup) && ScreenBounds(tree).Encloses(popup) &&
+                ScreenBounds(tree).Encloses(CanvasRectOf(button)), $"card={card} popup={popup} confirm={CanvasRect(button)}");
+            await TapFtueConfirmAsync(tree);
+            if (FindScreen(tree, "NPowerCardFtue") != null) throw new InvalidOperationException("The Power tutorial remained open.");
+        }
         Type expected = Prop(cards[1], "CardModel")!.GetType();
         object[] deck = DeckCards(player).Cast<object>().ToArray();
         await Tap(cards[1]);
@@ -134,19 +161,7 @@ internal static partial class PortraitProof
             await Tap(rewards.GetNode<Control>("ProceedButton"));
         }
 
-        async Task Travel(object destination)
-        {
-            await WaitFramesAsync(tree, 70);
-            Control point = Descendants(map).OfType<Control>().First(c => c.GetType().BaseType?.Name == "NMapPoint" &&
-                Equals(Prop(c, "Point"), destination) && Prop(c, "State")?.ToString() == "Travelable");
-            if (!map.IsVisibleInTree() || !tree.Root.GetVisibleRect().HasPoint(CentreOf(point)))
-                throw new InvalidOperationException($"The destination {destination} is outside the visible map.");
-            await Tap(point);
-            await WaitFramesAsync(tree, 130);
-            if (map.IsVisibleInTree() || !Equals(Prop(run, "CurrentMapPoint"), destination))
-                throw new InvalidOperationException($"Map travel did not arrive at {destination}.");
-        }
-        await Travel(shop);
+        await TravelByMapAsync(tree, map, run, shop);
         object merchant = StaticProp(GameType("MegaCrit.Sts2.Core.Nodes.Rooms.NMerchantRoom"), "Instance")!;
         await Tap((Control)Prop(merchant, "MerchantButton")!);
         Control inventory = (Control)Prop(merchant, "Inventory")!;
@@ -173,7 +188,7 @@ internal static partial class PortraitProof
         await Tap(((Node)merchant).GetNode<Control>("%ProceedButton"));
         object next = Children(shop).First();
         int floor = Convert.ToInt32(Prop(run, "ActFloor"));
-        await Travel(next);
+        await TravelByMapAsync(tree, map, run, next);
         string state = SequenceCheckpoint(player);
         await Check("sequence-map-travel", Convert.ToInt32(Prop(run, "ActFloor")) == floor + 1 &&
             wallet - price == Gold() && DeckCards(player).Count == deck.Length + 1 && belt.SequenceEqual(Belt()),

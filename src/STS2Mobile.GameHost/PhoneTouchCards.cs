@@ -30,9 +30,6 @@ internal sealed class PhoneTouchCards
     /// <summary>How many times a long press opened the full inspect screen since launch (for the proof runs).</summary>
     public static int InspectsOpened { get; private set; }
 
-    /// <summary>How many times a tap raised a hand card in place since launch (for the proof runs).</summary>
-    public static int RaisesOpened { get; private set; }
-
     /// <summary>The hand card currently raised in place by a tap, or null.</summary>
     public static Control? RaisedHolder =>
         _instance?._raisedHolder is { } h && GodotObject.IsInstanceValid(h) && h.IsInsideTree() ? h : null;
@@ -48,10 +45,15 @@ internal sealed class PhoneTouchCards
     }
 
     public static bool IsTargeting => _instance?._r?.IsTargeting() == true;
+    public static bool IsAimingCard => _instance is { _failed: false, _down: true, _holder: not null, _r: { } r } &&
+        r.IsTargeting() && r.OverlayCount() == 0;
 
     private readonly Reflection? _r;
+    private readonly HashSet<int> _activeTouches = new();
     private bool _failed;
     private SceneTree? _tree;
+    private bool _hasScreenState;
+    private ScreenState _screenState;
 
     private bool _down;
     private bool _pendingRelease;
@@ -62,12 +64,12 @@ internal sealed class PhoneTouchCards
     private double _downTime;
     private double _upTime;
     private Vector2 _downWindowPos;
-    private float _maxMoveWindow;
+    private float _maxMoveCanvas;
     private Vector2? _downCanvasPos;
     private Control? _holder;
     private Control? _raisedHolder;
     private Control? _releasedEndTurn;
-    private bool _touchPointerExited;
+    private int _screenStateErrors;
     private ulong _hiddenRewardHandId;
     private bool _hiddenRewardHandWasVisible;
 
@@ -98,7 +100,9 @@ internal sealed class PhoneTouchCards
 
     public void Detach()
     {
-        RestoreTouchPointer();
+        _activeTouches.Clear();
+        _hasScreenState = false;
+        _releasedEndTurn = null;
         _dismissingOutsideTap = false;
         SetHandHiddenBehindRewards(false);
         if (_r != null) ClearRaised(_r, hand: null);
@@ -115,48 +119,52 @@ internal sealed class PhoneTouchCards
     {
         if (_failed || !SafeAreaCanvas.IsPortrait) return;
         if (input is InputEventScreenTouch { Pressed: true } or InputEventScreenDrag ||
-            input is InputEventMouse && input.Device != InputEvent.DeviceIdEmulation)
-            RestoreTouchPointer();
+            input.Device != InputEvent.DeviceIdEmulation && input is InputEventMouseButton or InputEventMouseMotion)
+            _releasedEndTurn = null;
+        if (input is InputEventScreenTouch anyTouch)
+        {
+            if (anyTouch.Pressed) _activeTouches.Add(anyTouch.Index);
+            else _activeTouches.Remove(anyTouch.Index);
+        }
         if (input is InputEventScreenTouch touch && touch.Index == 0)
         {
             if (touch.Pressed)
             {
                 _down = true;
                 _pendingRelease = false;
-                _decided = false;
+                // The emulated press can dismiss a tip before its paired touch reaches the window.
+                _decided = _dismissingOutsideTap;
                 _wasRaisedOnDown = false;
-                _dismissingOutsideTap = false;
                 _holder = null;
                 _downCanvasPos = null;
                 _downTime = Now();
                 _downWindowPos = touch.Position;
-                _maxMoveWindow = 0f;
+                _maxMoveCanvas = 0f;
             }
             else if (_down)
             {
                 _down = false;
                 _upTime = Now();
-                _maxMoveWindow = Math.Max(_maxMoveWindow, touch.Position.DistanceTo(_downWindowPos));
+                TrackMovement(touch.Position);
                 _pendingRelease = true;
                 _releaseFrame = Engine.GetProcessFrames();
             }
         }
         else if (input is InputEventScreenDrag drag && drag.Index == 0 && _down)
         {
-            _maxMoveWindow = Math.Max(_maxMoveWindow, drag.Position.DistanceTo(_downWindowPos));
+            TrackMovement(drag.Position);
         }
     }
 
     /// <summary>
-    /// Consumes an emulated outside-hand tap that dismisses a raised card so controls underneath (End Turn, potions,
-    /// piles, enemies) never fire, while leaving neighbor-card taps and drags untouched.
+    /// A touch that dismisses a raised card or a tip covering End Turn must not also press the control underneath.
     /// </summary>
-    public bool OnInput(Viewport viewport, InputEvent input)
+    public bool OnInput(Viewport viewport, InputEvent input, PhoneHoverTips tips)
     {
         if (_failed || _r == null || !SafeAreaCanvas.IsPortrait || input.Device != InputEvent.DeviceIdEmulation) return false;
         if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left } mouse)
         {
-            if (!mouse.Pressed && SafeAreaCanvas.IsPortrait)
+            if (!mouse.Pressed)
             {
                 for (Control? c = viewport.GuiGetHoveredControl(); c != null; c = c.GetParentControl())
                 {
@@ -167,6 +175,11 @@ internal sealed class PhoneTouchCards
             }
             if (mouse.Pressed)
             {
+                if (tips.CoversEndTurn(mouse.Position))
+                {
+                    if (_raisedHolder != null) ClearRaised(_r, _r.Hand());
+                    return ConsumeDismissal(viewport);
+                }
                 if (_raisedHolder == null)
                 {
                     _dismissingOutsideTap = false;
@@ -189,10 +202,7 @@ internal sealed class PhoneTouchCards
                     return false;
                 }
                 ClearRaised(_r, hand);
-                _dismissingOutsideTap = true;
-                _decided = true;
-                viewport.SetInputAsHandled();
-                return true;
+                return ConsumeDismissal(viewport);
             }
             if (_dismissingOutsideTap)
             {
@@ -207,6 +217,14 @@ internal sealed class PhoneTouchCards
             return true;
         }
         return false;
+    }
+
+    private bool ConsumeDismissal(Viewport viewport)
+    {
+        _dismissingOutsideTap = true;
+        _decided = true;
+        viewport.SetInputAsHandled();
+        return true;
     }
 
     /// <summary>Hides the combat hand while a full-screen reward overlay is visible and restores it when the overlay closes.</summary>
@@ -243,19 +261,38 @@ internal sealed class PhoneTouchCards
         if (_failed || _r == null || !GodotObject.IsInstanceValid(tree.Root)) return;
         if (!SafeAreaCanvas.IsPortrait)
         {
-            RestoreTouchPointer();
+            ExitTouchPointer();
             return;
         }
+        bool idlePointer = PhoneTouchScroll.UsingTouch && !_down && _activeTouches.Count == 0;
         if (_releasedEndTurn is { } button)
         {
             _releasedEndTurn = null;
             // The emulated mouse stays over End Turn after a tap, including when the next turn enables it.
-            if (GodotObject.IsInstanceValid(button))
+            if (idlePointer && GodotObject.IsInstanceValid(button))
             {
                 if (button.HasFocus()) button.ReleaseFocus();
-                tree.Root.NotifyMouseExited();
-                _touchPointerExited = true;
+                ExitTouchPointer();
             }
+        }
+        try
+        {
+            ScreenState currentScreen = _r.ReadScreenState();
+            if (!_hasScreenState)
+            {
+                _screenState = currentScreen;
+                _hasScreenState = true;
+            }
+            else if (currentScreen != _screenState)
+            {
+                _screenState = currentScreen;
+                if (idlePointer) ExitTouchPointer();
+            }
+        }
+        catch (Exception error)
+        {
+            if (++_screenStateErrors <= 3)
+                GD.PrintErr("Phone touch cards: screen state check failed: ", error.Message);
         }
         try
         {
@@ -278,13 +315,16 @@ internal sealed class PhoneTouchCards
         }
     }
 
-    private void RestoreTouchPointer()
+    private static void ExitTouchPointer()
     {
-        _releasedEndTurn = null;
-        if (!_touchPointerExited) return;
-        _touchPointerExited = false;
-        if (_tree != null && GodotObject.IsInstanceValid(_tree.Root))
-            _tree.Root.NotifyMouseEntered();
+        // Park the emulated mouse off-canvas so controls under the last tap coordinate unhover and
+        // newly spawned or uncovered controls do not receive MouseEntered until the next touch.
+        Input.ParseInputEvent(new InputEventMouseMotion
+        {
+            Position = new Vector2(-10000f, -10000f),
+            GlobalPosition = new Vector2(-10000f, -10000f),
+            Device = (int)InputEvent.DeviceIdEmulation,
+        });
     }
 
     private void SyncRaisedState(Reflection r, Control? hand, bool inPlayMode, bool inCardPlay)
@@ -341,13 +381,11 @@ internal sealed class PhoneTouchCards
             }
         }
 
-        float moved = _maxMoveWindow * CanvasPerWindowPixel(tree.Root);
-
         if (_down)
         {
             // A long press: the finger rests on a held card (or on a card the game does not pick up, such as an unplayable one).
             // Put it back and open the game's full inspect screen (with View Upgrades).
-            if (!_decided && TouchCardMath.IsLongPress(moved, Now() - _downTime))
+            if (!_decided && TouchCardMath.IsLongPress(_maxMoveCanvas, Now() - _downTime))
             {
                 Control? holder = _holder ?? (r.OverlayCount() == 0 && r.InPlayMode(hand) ? HolderAt(r, hand, _downCanvasPos, requireHovered: true) : null);
                 if (holder == null) return;
@@ -365,7 +403,7 @@ internal sealed class PhoneTouchCards
         if (Engine.GetProcessFrames() < _releaseFrame + 2) return;
         if (!_decided)
         {
-            bool tap = TouchCardMath.IsTap(moved, _upTime - _downTime);
+            bool tap = TouchCardMath.IsTap(_maxMoveCanvas, _upTime - _downTime);
             play = r.CurrentCardPlay(hand);
             Control? cancelledHolder = null;
             if (play != null && r.IsMouseCardPlay(play) && r.PlayHolder(play) is { } held && (_holder == null || held == _holder))
@@ -421,7 +459,6 @@ internal sealed class PhoneTouchCards
             r.UnfocusHolder(holder);
         r.FocusHolder(holder);
         _raisedHolder = holder;
-        RaisesOpened++;
         PhoneHaptics.Selection();
     }
 
@@ -455,11 +492,11 @@ internal sealed class PhoneTouchCards
         _downCanvasPos = null;
     }
 
-    private static float CanvasPerWindowPixel(Window root)
+    private void TrackMovement(Vector2 position)
     {
-        Vector2I window = DisplayServer.WindowGetSize();
-        float canvasWidth = root.GetVisibleRect().Size.X;
-        return window.X <= 0 ? 1f : canvasWidth / window.X;
+        Transform2D toCanvas = _tree!.Root.GetFinalTransform().AffineInverse();
+        float distance = toCanvas.BasisXform(position - _downWindowPos).Length();
+        _maxMoveCanvas = Math.Max(_maxMoveCanvas, distance);
     }
 
     private static Control? HolderAt(Reflection r, Control hand, Vector2? point, bool requireHovered)
@@ -503,6 +540,20 @@ internal sealed class PhoneTouchCards
         }
     }
 
+    private readonly record struct ScreenState(
+        ulong CombatRoomId,
+        ulong RunRoomId,
+        int OverlayCount,
+        ulong CapstoneId,
+        ulong ModalId,
+        bool MapOpen,
+        bool MapVisible,
+        bool ShopOpen,
+        ulong MenuSubmenuId,
+        ulong RunSubmenuId,
+        bool InspectCardVisible,
+        bool InspectRelicVisible);
+
     private sealed class Reflection
     {
         private readonly PropertyInfo? _roomInstance;
@@ -530,6 +581,26 @@ internal sealed class PhoneTouchCards
         private readonly PropertyInfo? _focusedHolder;
         private readonly MethodInfo? _holderOnFocus;
         private readonly MethodInfo? _holderOnUnfocus;
+        private readonly PropertyInfo? _runInstance;
+        private readonly FieldInfo? _runRoomContainer;
+        private readonly PropertyInfo? _sceneContainerCurrent;
+        private readonly PropertyInfo? _runGlobalUi;
+        private readonly PropertyInfo? _globalUiSubmenuStack;
+        private readonly PropertyInfo? _capstoneStackInner;
+        private readonly PropertyInfo? _capstoneInstance;
+        private readonly PropertyInfo? _capstoneCurrent;
+        private readonly PropertyInfo? _modalInstance;
+        private readonly PropertyInfo? _modalOpen;
+        private readonly PropertyInfo? _mapInstance;
+        private readonly PropertyInfo? _mapIsOpen;
+        private readonly PropertyInfo? _merchantInstance;
+        private readonly PropertyInfo? _merchantInventory;
+        private readonly PropertyInfo? _inventoryIsOpen;
+        private readonly PropertyInfo? _gameMainMenu;
+        private readonly PropertyInfo? _mainMenuSubmenuStack;
+        private readonly MethodInfo? _submenuPeek;
+        private readonly PropertyInfo? _inspectCardScreen;
+        private readonly PropertyInfo? _inspectRelicScreen;
 
         public Reflection(Assembly sts2)
         {
@@ -564,6 +635,37 @@ internal sealed class PhoneTouchCards
             _focusedHolder = handType?.GetProperty("FocusedHolder", InstAll);
             _holderOnFocus = handHolderType?.GetMethod("OnFocus", InstAll, Type.EmptyTypes) ?? cardHolderType?.GetMethod("OnFocus", InstAll, Type.EmptyTypes);
             _holderOnUnfocus = handHolderType?.GetMethod("OnUnfocus", InstAll, Type.EmptyTypes) ?? cardHolderType?.GetMethod("OnUnfocus", InstAll, Type.EmptyTypes);
+
+            Type? runType = sts2.GetType("MegaCrit.Sts2.Core.Nodes.NRun");
+            _runInstance = runType?.GetProperty("Instance", StaticAll);
+            _runRoomContainer = runType?.GetField("_roomContainer", InstAll);
+            _sceneContainerCurrent = _runRoomContainer?.FieldType.GetProperty("CurrentScene", InstAll);
+            _runGlobalUi = runType?.GetProperty("GlobalUi", InstAll);
+            _globalUiSubmenuStack = _runGlobalUi?.PropertyType.GetProperty("SubmenuStack", InstAll);
+            _capstoneStackInner = _globalUiSubmenuStack?.PropertyType.GetProperty("Stack", InstAll);
+
+            Type? capstoneType = sts2.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Capstones.NCapstoneContainer");
+            _capstoneInstance = capstoneType?.GetProperty("Instance", StaticAll);
+            _capstoneCurrent = capstoneType?.GetProperty("CurrentCapstoneScreen", InstAll);
+
+            Type? modalType = sts2.GetType("MegaCrit.Sts2.Core.Nodes.CommonUi.NModalContainer");
+            _modalInstance = modalType?.GetProperty("Instance", StaticAll);
+            _modalOpen = modalType?.GetProperty("OpenModal", InstAll);
+
+            Type? mapType = sts2.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen");
+            _mapInstance = mapType?.GetProperty("Instance", StaticAll);
+            _mapIsOpen = mapType?.GetProperty("IsOpen", InstAll);
+
+            Type? merchantType = sts2.GetType("MegaCrit.Sts2.Core.Nodes.Rooms.NMerchantRoom");
+            _merchantInstance = merchantType?.GetProperty("Instance", StaticAll);
+            _merchantInventory = merchantType?.GetProperty("Inventory", InstAll);
+            _inventoryIsOpen = _merchantInventory?.PropertyType.GetProperty("IsOpen", InstAll);
+
+            _gameMainMenu = typeof(NGame).GetProperty("MainMenu", InstAll);
+            _mainMenuSubmenuStack = _gameMainMenu?.PropertyType.GetProperty("SubmenuStack", InstAll);
+            _submenuPeek = sts2.GetType("MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NSubmenuStack")?.GetMethod("Peek", InstAll, Type.EmptyTypes);
+            _inspectCardScreen = typeof(NGame).GetProperty("InspectCardScreen", InstAll);
+            _inspectRelicScreen = typeof(NGame).GetProperty("InspectRelicScreen", InstAll);
         }
 
         public bool InPlayMode(Control hand) => _currentMode?.GetValue(hand)?.ToString() == "Play";
@@ -646,6 +748,80 @@ internal sealed class PhoneTouchCards
         {
             object? stack = _overlayInstance?.GetValue(null);
             return stack == null ? 0 : (int)(_overlayCount?.GetValue(stack) ?? 0);
+        }
+
+        public ScreenState ReadScreenState()
+        {
+            ulong combatId = NodeId(_roomInstance?.GetValue(null), requireVisible: true);
+
+            ulong runRoomId = 0;
+            ulong runSubmenuId = 0;
+            object? run = _runInstance?.GetValue(null);
+            if (run is GodotObject runObj && GodotObject.IsInstanceValid(runObj))
+            {
+                if (_runRoomContainer?.GetValue(run) is GodotObject rc && GodotObject.IsInstanceValid(rc))
+                    runRoomId = NodeId(_sceneContainerCurrent?.GetValue(rc), requireVisible: false);
+                if (_runGlobalUi?.GetValue(run) is GodotObject globalUi && GodotObject.IsInstanceValid(globalUi) &&
+                    _globalUiSubmenuStack?.GetValue(globalUi) is GodotObject capstoneStack && GodotObject.IsInstanceValid(capstoneStack) &&
+                    _capstoneStackInner?.GetValue(capstoneStack) is GodotObject runStack && GodotObject.IsInstanceValid(runStack))
+                    runSubmenuId = NodeId(_submenuPeek?.Invoke(runStack, null), requireVisible: false);
+            }
+
+            ulong capstoneId = 0;
+            if (_capstoneInstance?.GetValue(null) is GodotObject capstone && GodotObject.IsInstanceValid(capstone))
+                capstoneId = NodeId(_capstoneCurrent?.GetValue(capstone), requireVisible: false);
+
+            ulong modalId = 0;
+            if (_modalInstance?.GetValue(null) is GodotObject modal && GodotObject.IsInstanceValid(modal))
+                modalId = NodeId(_modalOpen?.GetValue(modal), requireVisible: false);
+
+            bool mapOpen = false;
+            bool mapVisible = false;
+            if (_mapInstance?.GetValue(null) is CanvasItem map && GodotObject.IsInstanceValid(map))
+            {
+                mapOpen = _mapIsOpen?.GetValue(map) is true;
+                mapVisible = map.IsVisibleInTree();
+            }
+
+            bool shopOpen = false;
+            if (_merchantInstance?.GetValue(null) is GodotObject merchant && GodotObject.IsInstanceValid(merchant) &&
+                _merchantInventory?.GetValue(merchant) is GodotObject inv && GodotObject.IsInstanceValid(inv))
+                shopOpen = _inventoryIsOpen?.GetValue(inv) is true;
+
+            ulong menuSubmenuId = 0;
+            bool inspectCard = false;
+            bool inspectRelic = false;
+            if (_gameInstance?.GetValue(null) is GodotObject game && GodotObject.IsInstanceValid(game))
+            {
+                if (_gameMainMenu?.GetValue(game) is GodotObject menu && GodotObject.IsInstanceValid(menu) &&
+                    _mainMenuSubmenuStack?.GetValue(menu) is GodotObject menuStack && GodotObject.IsInstanceValid(menuStack))
+                    menuSubmenuId = NodeId(_submenuPeek?.Invoke(menuStack, null), requireVisible: false);
+                if (_inspectCardScreen?.GetValue(game) is CanvasItem cardScreen && GodotObject.IsInstanceValid(cardScreen))
+                    inspectCard = cardScreen.IsVisibleInTree();
+                if (_inspectRelicScreen?.GetValue(game) is CanvasItem relicScreen && GodotObject.IsInstanceValid(relicScreen))
+                    inspectRelic = relicScreen.IsVisibleInTree();
+            }
+
+            return new ScreenState(
+                combatId,
+                runRoomId,
+                OverlayCount(),
+                capstoneId,
+                modalId,
+                mapOpen,
+                mapVisible,
+                shopOpen,
+                menuSubmenuId,
+                runSubmenuId,
+                inspectCard,
+                inspectRelic);
+        }
+
+        private static ulong NodeId(object? value, bool requireVisible)
+        {
+            if (value is not GodotObject obj || !GodotObject.IsInstanceValid(obj)) return 0;
+            if (requireVisible && obj is CanvasItem item && !item.IsVisibleInTree()) return 0;
+            return obj.GetInstanceId();
         }
 
         public IList NewCardList() => (IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(_cardModelType!))!;

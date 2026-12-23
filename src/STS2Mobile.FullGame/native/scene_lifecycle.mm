@@ -1,16 +1,5 @@
-// Gives the engine's window a UIKit scene, which iOS 27 requires.
-//
-// An app built with the iOS 27 SDK must use the scene-based life cycle, or iOS stops it during launch
-// (`_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, seen on iOS 27.0.1). Godot 4.5.1
-// predates that: its app delegate service creates the window itself in
-// application:didFinishLaunchingWithOptions: and reads it back through the delegate's window
-// property. The Info.plist names this class as the scene delegate (tools/prepare_full_game_xcode.py).
-// When iOS connects the scene, the window the engine already made is moved onto it, so the engine
-// keeps the window it knows.
-//
-// Under the scene life cycle iOS no longer calls the app delegate's activation and background
-// methods, and the engine's focus, pause and audio handling hangs off them. The scene callbacks
-// below forward to those methods on the app delegate, which hands them to every engine service.
+// Godot 4.5.1 creates the controller before UIKit connects the scene. Its services
+// rely on app delegate callbacks for focus, pause and audio even with a scene delegate.
 #import <UIKit/UIKit.h>
 
 // Godot's iOS display server sizes its viewport with UIScreen.mainScreen.scale,
@@ -34,6 +23,8 @@ static void STS2SyncRenderScale(UIWindow *window) {
 	}
 }
 
+extern "C" void STS2FitWindowForSafeEdges(UIWindow *window);
+
 // Calls an optional UIApplicationDelegate method that takes the application, if the delegate has it.
 static void STS2ForwardToAppDelegate(SEL selector) {
 	UIApplication *application = UIApplication.sharedApplication;
@@ -45,6 +36,30 @@ static void STS2ForwardToAppDelegate(SEL selector) {
 
 // native/mod_import.mm: queues a .zip from Open In or the Share Sheet for the mod importer.
 extern "C" void sts2_mod_import_receive(NSURL *url);
+
+@protocol STS2AppDelegateServices <NSObject>
+@property(class, readonly) NSArray<id<UIApplicationDelegate>> *services;
+@end
+
+// UIKit can crop a landscape window on the inner display when the window predates its scene.
+// Godot exposes the window through the service that created its view controller.
+static UIWindow *STS2ConnectWindow(UIWindowScene *scene, id<UIApplicationDelegate> delegate, UIWindow *window) {
+	Class<STS2AppDelegateServices> engine = (Class<STS2AppDelegateServices>)delegate.class;
+	if (!window.windowScene && [engine respondsToSelector:@selector(services)]) {
+		for (id<UIApplicationDelegate> service in [engine services]) {
+			if (![service respondsToSelector:@selector(window)] || ![service respondsToSelector:@selector(setWindow:)] ||
+			    service.window != window) continue;
+			UIViewController *controller = window.rootViewController;
+			window.hidden = YES;
+			window.rootViewController = nil;
+			service.window = [[UIWindow alloc] initWithWindowScene:scene];
+			service.window.rootViewController = controller;
+			return service.window;
+		}
+	}
+	window.windowScene = scene;
+	return window;
+}
 
 @interface STS2SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @property(strong, nonatomic) UIWindow *window;
@@ -63,7 +78,7 @@ extern "C" void sts2_mod_import_receive(NSURL *url);
 		// The engine makes its window before any scene connects; without it there is nothing to show.
 		return;
 	}
-	window.windowScene = windowScene;
+	window = STS2ConnectWindow(windowScene, delegate, window);
 	window.frame = windowScene.coordinateSpace.bounds;
 	[window makeKeyAndVisible];
 	self.window = window;
@@ -90,10 +105,16 @@ extern "C" void sts2_mod_import_receive(NSURL *url);
 		// Godot resizes its rendering layer and viewport when its view lays out at the new size.
 		window.frame = bounds;
 	}
+	STS2FitWindowForSafeEdges(window);
 	STS2SyncRenderScale(window);
+	// The outer display's camera inset can arrive after the new geometry.
+	dispatch_async(dispatch_get_main_queue(), ^{
+		STS2FitWindowForSafeEdges(window);
+	});
 }
 
 - (void)sceneDidBecomeActive:(UIScene *)scene {
+	STS2FitWindowForSafeEdges(self.window);
 	STS2SyncRenderScale(self.window);
 	STS2ForwardToAppDelegate(@selector(applicationDidBecomeActive:));
 }

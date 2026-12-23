@@ -105,8 +105,10 @@ while (( $(date +%s) - start < limit )); do
         if (( steps > seen )); then
             seen=$((seen + 1))
             step=$(grep "Portrait proof step: " "$log" | sed -n "${seen}p" | sed -E 's/.*Portrait proof step: ([^ ]+).*/\1/')
-            sleep 1
-            if ! xcrun simctl io "$udid" screenshot "$shots/$(printf '%02d' "$seen")-$step.png" >/dev/null 2>&1; then
+            # The save message starts fading before the usual wait ends.
+            if [[ $step != sequence-save ]]; then sleep 1; fi
+            if ! xcrun simctl io "$udid" screenshot ${STS2_SIMULATOR_DISPLAY:+"--display=$STS2_SIMULATOR_DISPLAY"} \
+                    "$shots/$(printf '%02d' "$seen")-$step.png" >/dev/null 2>&1; then
                 result="screenshot failed at $step"
                 break
             fi

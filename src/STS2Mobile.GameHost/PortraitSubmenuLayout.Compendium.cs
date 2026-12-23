@@ -67,13 +67,18 @@ internal static partial class PortraitSubmenuLayout
         bool hasBottom = bottomButtons.Count > 0;
         float backTop = BackButtonTop(screen, h - CornerButtonsTop);
         float usableBottom = backTop - CompendiumBackClearance;
+        float hud = PortraitLayout.VisibleRunHeight(screen.GetWindow()) / screen.GetGlobalTransformWithCanvas().Scale.Y;
 
         float rowGap = CompendiumRowGap;
         float bottomGap = CompendiumBottomGap;
-        float cardsHeight = topRows * CompendiumCardHeight;
         float bottomHeight = hasBottom ? CompendiumBottomHeight : 0f;
         float totalGaps = Math.Max(0, topRows - 1) * rowGap + (topRows > 0 && hasBottom ? bottomGap : 0f);
-        float overflow = cardsHeight + bottomHeight + totalGaps - (usableBottom - 16f);
+        float available = usableBottom - hud - 16f;
+        float cardHeight = topRows > 0
+            ? Math.Clamp((available - bottomHeight - totalGaps) / topRows, 320f, CompendiumCardHeight)
+            : CompendiumCardHeight;
+        float cardsHeight = topRows * cardHeight;
+        float overflow = cardsHeight + bottomHeight + totalGaps - available;
         if (overflow > 0f && totalGaps > 0f)
         {
             float scale = Math.Clamp((totalGaps - overflow) / totalGaps, 0.35f, 1f);
@@ -81,7 +86,7 @@ internal static partial class PortraitSubmenuLayout
             bottomGap *= scale;
         }
         float totalHeight = cardsHeight + bottomHeight + Math.Max(0, topRows - 1) * rowGap + (topRows > 0 && hasBottom ? bottomGap : 0f);
-        float y = Math.Max(12f, (usableBottom - totalHeight) / 2f);
+        float y = hud + Math.Max(12f, (usableBottom - hud - totalHeight) / 2f);
 
         int insertIndex = margin != null ? margin.GetIndex() + 1 : 0;
         for (int row = 0; row < topRows; row++)
@@ -95,10 +100,11 @@ internal static partial class PortraitSubmenuLayout
                 Control card = topCards[start + col];
                 capture(card);
                 MoveKept(card, screen, insertIndex++);
-                Place(card, startX + col * (CompendiumCardWidth + CompendiumColumnGap), y, CompendiumCardWidth, CompendiumCardHeight, capture);
-                LayoutCompendiumDescription(card, capture);
+                if (hud > 0f || cardHeight < CompendiumCardHeight) FitCompendiumArt(card, cardHeight, capture);
+                Place(card, startX + col * (CompendiumCardWidth + CompendiumColumnGap), y, CompendiumCardWidth, cardHeight, capture);
+                LayoutCompendiumDescription(card, cardHeight, capture);
             }
-            y += CompendiumCardHeight + rowGap;
+            y += cardHeight + rowGap;
         }
 
         if (hasBottom)
@@ -127,12 +133,40 @@ internal static partial class PortraitSubmenuLayout
         return visible;
     }
 
-    private static void LayoutCompendiumDescription(Control card, Action<Control> capture)
+    private static void FitCompendiumArt(Control card, float height, Action<Control> capture)
+    {
+        card.CustomMinimumSize = new Vector2(CompendiumCardWidth, height);
+        card.PivotOffset = card.CustomMinimumSize * 0.5f;
+        if (card.GetNodeOrNull<Control>("BgPanel") is { } background)
+        {
+            Place(background, 0f, 0f, CompendiumCardWidth, CompendiumCardHeight, capture);
+            background.PivotOffset = Vector2.Zero;
+            background.Scale = new Vector2(1f, height / CompendiumCardHeight);
+        }
+        Place(card.GetNodeOrNull<Control>("Title"), 20f, 18f, CompendiumCardWidth - 52f, 53f, capture);
+        if (card.GetNodeOrNull<Control>("SubmenuPortrait") is { } portrait)
+            Fit(portrait, 252f, 192f, 209f);
+        else
+        {
+            if (card.GetNodeOrNull<Control>("Icon") is { } icon) Fit(icon, 262f, 198f, 198f);
+            if (card.GetNodeOrNull<Control>("Lock") is { } locked) Fit(locked, 262f, 198f, 198f);
+        }
+
+        void Fit(Control art, float width, float artHeight, float frameBottom)
+        {
+            float scale = Math.Min(1f, (height - 286f) / frameBottom);
+            Place(art, (CompendiumCardWidth - width * scale) / 2f, 78f, width, artHeight, capture);
+            art.PivotOffset = Vector2.Zero;
+            art.Scale = Vector2.One * scale;
+        }
+    }
+
+    private static void LayoutCompendiumDescription(Control card, float height, Action<Control> capture)
     {
         if (card.GetNodeOrNull<Control>("Description") is not { } desc) return;
         bool fontChanged = desc.Get("MaxFontSize").AsInt32() != CompendiumDescriptionMaxFontSize;
         SetKept(desc, "MaxFontSize", CompendiumDescriptionMaxFontSize);
-        Place(desc, 28f, 290f, CompendiumCardWidth - 68f, CompendiumCardHeight - 324f, capture);
+        Place(desc, 28f, height - 200f, CompendiumCardWidth - 68f, 166f, capture);
         if (fontChanged)
         {
             desc.Set("_needsResize", true);

@@ -8,8 +8,8 @@ namespace STS2Mobile.FullGame;
 
 /// <summary>
 /// Tools screen (Unlock all, storage breakdown and shader cache reset, Save backups shortcut, and
-/// Share game log) and About screen (app identity, privacy summary, confirmation-gated Steam Store link,
-/// and third-party license table).
+/// Share game log) and About screen (app identity, privacy summary, links to the Steam Store and to the app's releases on
+/// GitHub, each opened after the player confirms, and third-party license table).
 /// </summary>
 public sealed partial class LauncherView
 {
@@ -24,6 +24,7 @@ public sealed partial class LauncherView
     public event Action? ClearShaderCacheRequested;
     public event Action? AboutRequested;
     public event Action? StorePageRequested;
+    public event Action? ReleasesPageRequested;
 
     private Control[] CreateToolsControls(VBoxContainer page, VBoxContainer actions)
     {
@@ -185,7 +186,8 @@ public sealed partial class LauncherView
         appTitle.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         top.AddChild(appTitle);
         if (version is { } known)
-            top.AddChild(LauncherControls.Pill($"v{known.Version} ({known.Build})", LauncherTheme.SurfaceElevated, LauncherTheme.InkSecondary));
+            top.AddChild(LauncherControls.Pill(known.Build == known.Version ? $"v{known.Version}" : $"v{known.Version} ({known.Build})",
+                LauncherTheme.SurfaceElevated, LauncherTheme.InkSecondary));
         idBox.AddChild(top);
         var fanNote = LauncherTheme.Text(
             "An unofficial fan project, not made or endorsed by Mega Crit. This app holds none of the game: it downloads Slay the Spire 2 from Steam after you sign in with an account that owns it.",
@@ -222,6 +224,17 @@ public sealed partial class LauncherView
             () => StorePageRequested?.Invoke(), out var storeBtn);
         linkRows.AddChild(storeRow);
         _dynamicButtons.Add(storeBtn);
+        linkRows.AddChild(LauncherControls.InsetDivider(134));
+        var releasesRow = LauncherControls.MakeGroupedRow(
+            AboutScreen.ReleasesLabel,
+            AboutScreen.ReleasesLabel,
+            "Newer versions and what changed. Opens github.com in your browser after you confirm",
+            null, null,
+            LauncherIconKind.ExternalLink, LauncherTheme.Accent, LauncherTheme.OnAccent,
+            disclosure: true, destructive: false,
+            () => ReleasesPageRequested?.Invoke(), out var releasesBtn);
+        linkRows.AddChild(releasesRow);
+        _dynamicButtons.Add(releasesBtn);
         _aboutSection.AddChild(links);
 
         var licenses = LauncherControls.Section(AboutScreen.NoticesHeading, out var licRows, AboutScreen.NoticesFooter);

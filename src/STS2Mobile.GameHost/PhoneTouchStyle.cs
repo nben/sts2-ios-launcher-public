@@ -3,22 +3,24 @@ using Godot;
 namespace STS2Mobile.GameHost;
 
 /// <summary>
-/// Shared visual styling for phone touch selection outlines and contextual action buttons.
+/// Shared visual styling for phone touch selection outlines and action buttons.
 /// </summary>
 internal static class PhoneTouchStyle
 {
     public const string OutlineName = "PhoneSelectedOutline";
 
     /// <summary>Synchronously detaches and frees any selection outline children on a node.</summary>
-    public static void RemoveOutline(Node? owner)
+    public static void RemoveOutline(Node? owner, bool exiting = false)
     {
         if (owner == null || !GodotObject.IsInstanceValid(owner)) return;
         for (int i = owner.GetChildCount() - 1; i >= 0; i--)
         {
             Node child = owner.GetChild(i);
             if (!child.Name.ToString().StartsWith(OutlineName, System.StringComparison.Ordinal)) continue;
-            owner.RemoveChild(child);
-            child.QueueFree();
+            // During TreeExiting the parent is walking its children. A replacement, however, needs the name immediately.
+            if (!exiting) owner.RemoveChild(child);
+            else if (child is CanvasItem outline) outline.Visible = false;
+            if (!child.IsQueuedForDeletion()) child.QueueFree();
         }
     }
 

@@ -23,6 +23,7 @@ public sealed class AboutScreenTests
     public void StatusIncludesVersionWhenKnown()
     {
         Assert.StartsWith("STS2 Mobile 1.4.0 (build 42)\n", AboutScreen.Status(("1.4.0", "42")));
+        Assert.StartsWith("STS2 Mobile 1.5.0\n", AboutScreen.Status(("1.5.0", "1.5.0")));
         Assert.StartsWith("STS2 Mobile\n", AboutScreen.Status(null));
     }
 

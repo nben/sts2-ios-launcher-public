@@ -25,8 +25,8 @@ internal static class HarmonyHost
     private static int _batches;
 
     /// <summary>
-    /// With mods on, before the game starts: imported mods with an assembly then load and patch the game with Harmony, if the game
-    /// refers to the same Harmony version as the app's (<paramref name="gameHarmony"/>, from the catalog preparation wrote).
+    /// With mods on, before the game starts: lets imported mods with an assembly load and patch the game with Harmony, if the game
+    /// refers to the same Harmony version as the app's (<paramref name="gameHarmony"/>, read from the catalog that game preparation writes).
     /// </summary>
     public static void Install(Version? gameHarmony)
     {

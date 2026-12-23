@@ -13,13 +13,12 @@ public static class SaveBackup
     public const string BackupsFolder = "save-backups";
 
     public const string BeforeUnlockAll = "unlock-all";
-    public const string BeforeRestore = "restore";
 
     /// <summary>What a backup before a switch to <paramref name="branch"/> is named after.</summary>
     public static string BeforeSwitchTo(string branch) => branch == GameInstaller.BetaBranch ? "beta" : "stable";
 
     /// <summary>Copies <c>steam/</c> to <c>save-backups/&lt;stamp&gt;-before-&lt;what&gt;/steam</c>, and returns that folder, or null if there are no saves.</summary>
-    /// <param name="before">What comes after the backup, for the folder's name: <see cref="BeforeSwitchTo"/>, <see cref="BeforeUnlockAll"/> or <see cref="BeforeRestore"/>.</param>
+    /// <param name="before">What comes after the backup, for the folder's name: <see cref="BeforeSwitchTo"/> or <see cref="BeforeUnlockAll"/>.</param>
     public static string? Copy(string userRoot, string before, DateTime utc)
     {
         string saves = Path.Combine(userRoot, SavesFolder);

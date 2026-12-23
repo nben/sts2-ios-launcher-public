@@ -65,11 +65,12 @@ internal static partial class PortraitProof
         DismissFtues(tree, Sts2);
         await WaitFramesAsync(tree, 60);
         Control rewards = FindScreen(tree, "NRewardsScreen")!;
+        RewardButtonBounds buttons;
         {
             Control natural = RewardButtons(rewards).First(b => RewardKind(b) == "CardReward" && !Equals(Prop(b, "Reward"), offer));
             await Tap(natural);
             Control three = FindScreen(tree, "NCardRewardSelectionScreen")!;
-            await CheckRewardRowAsync(tree, game, three, player, 3, portrait, Check);
+            buttons = await CheckRewardRowAsync(tree, three, player, 3, portrait, Check);
             object[] beforeTaking = DeckCards(player).Cast<object>().ToArray();
             Type expected = Prop(RewardCards(three)[2], "CardModel")!.GetType();
             await Tap(ChooseOf(three)!);
@@ -86,7 +87,7 @@ internal static partial class PortraitProof
         object? gold = Prop(player, "Gold");
         await Tap(row);
         Control selection = FindScreen(tree, "NCardRewardSelectionScreen")!;
-        await CheckRewardRowAsync(tree, game, selection, player, 4, portrait, Check);
+        await CheckRewardRowAsync(tree, selection, player, 4, portrait, Check, buttons);
         Control holder = RewardCards(selection).Single(c => Equals(Prop(c, "CardModel"), blade));
         Vector2 point = CentreOf(holder);
         SendTouch(tree, point, pressed: true);
@@ -135,6 +136,28 @@ internal static partial class PortraitProof
             rows.SequenceEqual(RewardButtons(rewards).Select(b => Prop(b, "Reward"))) && leaveLabel.Text == leaveCaption &&
             leaveCaption != cardCaption && captionWidth <= leaveLabel.Size.X + 1,
             $"card={cardCaption} loot={leaveLabel.Text} width={captionWidth}/{leaveLabel.Size.X} remaining={RewardButtons(rewards).Count} deck={deck}");
+        await Tap(row);
+        Control reopened = FindScreen(tree, "NCardRewardSelectionScreen")!;
+        var offers = RewardCards(reopened);
+        Control bash = offers.Single(c => CardName(c) == "Bash");
+        Control defend = offers.Single(c => CardName(c) == "DefendIronclad");
+        if (offers.Any(PhoneTouchStyle.HasOutline))
+            throw new InvalidOperationException("A reopened reward kept a selection outline.");
+        await Tap(bash);
+        await TapCoveredOfferAsync(tree, bash, defend);
+        await Check("consequence-covered-offer", offers.Where(PhoneTouchStyle.HasOutline).SequenceEqual([bash]) &&
+            PhoneCardRewardChoice.SelectedIndex(reopened) == offers.IndexOf(bash) && DeckCards(player).Count == deck,
+            $"selected={PhoneCardRewardChoice.SelectedIndex(reopened)} deck={DeckCards(player).Count}");
+        await Tap(defend);
+        object[] beforeChoose = DeckCards(player).Cast<object>().ToArray();
+        if (beforeChoose.Length != deck || !offers.Where(PhoneTouchStyle.HasOutline).SequenceEqual([defend]))
+            throw new InvalidOperationException("The second card was not selected after reading Vulnerable.");
+        await Tap(ChooseOf(reopened)!);
+        var added = DeckCards(player).Cast<object>().Except(beforeChoose).ToArray();
+        await Check("consequence-take-four", added.Length == 1 && added[0].GetType().Name == "DefendIronclad" &&
+            DeckCards(player).Count == deck + 1 && FindScreen(tree, "NCardRewardSelectionScreen") == null &&
+            Equals(Prop(player, "Gold"), gold), $"added={string.Join(",", added.Select(c => c.GetType().Name))}");
+        deck++;
         await Tap(leave);
         if (FindScreen(tree, "NCombatRewardFtue") is { } reminder)
         {

@@ -9,7 +9,7 @@ namespace STS2Mobile.FullGame;
 
 /// <summary>
 /// Mods screen: the mods switch, the pending-changes notice, a card per mod with its switch, type and dependency fix,
-/// and the import and Workshop actions in the dock.
+/// the Workshop actions as rows in "Get mods", and Apply changes and Import from Files in the dock.
 /// </summary>
 public sealed partial class LauncherView
 {

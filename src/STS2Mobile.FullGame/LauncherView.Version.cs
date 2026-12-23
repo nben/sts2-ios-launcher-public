@@ -127,7 +127,7 @@ public sealed partial class LauncherView
                 displayValue = StripTestedTag(displayValue);
             }
             col.AddChild(top);
-            var val = LauncherTheme.Text(displayValue, LauncherTheme.Figures, LauncherTheme.SmallSize, LauncherTheme.Ink);
+            var val = LauncherTheme.Text(displayValue, LauncherTheme.Figures, LauncherTheme.BodySize, LauncherTheme.Ink);
             val.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             col.AddChild(val);
             pad.AddChild(col);

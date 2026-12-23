@@ -8,7 +8,7 @@ internal static partial class PortraitSubmenuLayout
     internal const string ModeScrollName = "PortraitModeScroll";
     private static readonly string[] ModeButtons = ["StandardButton", "DailyButton", "BlitzButton", "DreadButton", "CustomRunButton"];
 
-    private static void LayoutSingleplayer(Control screen, float width, float height, Action<Control> capture)
+    private static void LayoutModeChooser(Control screen, float width, float height, Action<Control> capture)
     {
         if (!screen.IsNodeReady()) return;
         var scroll = screen.GetNodeOrNull<ScrollContainer>(ModeScrollName);
@@ -73,12 +73,14 @@ internal static partial class PortraitSubmenuLayout
             SetKept(scroll, "visible", true);
         }
 
-        float bottom = BackButtonTop(screen, height - CornerButtonsTop) - 30f;
-        Place(scroll, 24f, 12f, width - 48f, Math.Max(1f, Math.Min(height, bottom) - 12f), capture);
+        Rect2 area = PortraitMenuLayout.ModeArea(screen, new Rect2(0f, 0f, width, height));
+        float bottom = Math.Min(area.End.Y, BackButtonTop(screen, height - CornerButtonsTop) - 30f);
+        float top = area.Position.Y + 12f;
+        Place(scroll, area.Position.X + 24f, top, area.Size.X - 48f, Math.Max(1f, bottom - top), capture);
         foreach (Node child in modes.GetChildren())
         {
             if (child is Control { Visible: true } button)
-                LayoutModeRow(button, modes.Size.X > 1f ? modes.Size.X : width - 48f, capture);
+                LayoutModeRow(button, modes.Size.X > 1f ? modes.Size.X : area.Size.X - 48f, capture);
         }
     }
 

@@ -30,7 +30,8 @@
     <ProjectReference Include="../STS2Mobile.GameAdapters/STS2Mobile.GameAdapters.csproj" />
     <ProjectReference Include="../STS2Mobile.GameHost/STS2Mobile.GameHost.csproj" />
     <ProjectReference Include="../STS2Mobile.SteamWire/STS2Mobile.SteamWire.csproj" />
-    <!-- The host ships the hash-gated static serializer profile, not NuGet's runtime serializer calls. -->
+    <!-- The host ships SteamKit2 as scripts/stage-steam.sh stages it, with SteamWire's static serializers in place of NuGet's
+         runtime serializer calls. -->
     <PackageReference Include="SteamKit2" Version="3.4.0" ExcludeAssets="compile;runtime" />
     <Reference Include="SteamKit2"><HintPath>staged/$(TargetFramework)/SteamKit2.dll</HintPath></Reference>
     <PackageReference Include="QRCoder" Version="1.6.0" />

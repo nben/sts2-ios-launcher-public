@@ -11,14 +11,13 @@ using STS2Mobile.Platform;
 namespace STS2Mobile.GameHost;
 
 /// <summary>
-/// Live iOS orientation switching and portrait reflow for the game's main menu, settings screen, top bar and relic strip.
-/// Every control touched in portrait has its desktop layout captured before the first change so turning Portrait Mode
-/// off restores the original landscape layout without restarting the game.
+/// Switches the game between portrait and landscape while it runs. In portrait it lays out the main menu, settings screen, top
+/// bar and relic strip itself and runs the portrait combat, between-screen, overlay and screen fit passes. In landscape it puts
+/// back each control's desktop layout, captured before the control's first portrait change, and runs the landscape layouts.
 /// </summary>
-internal sealed class PortraitLayout
+internal sealed partial class PortraitLayout
 {
     private const string SafeCapName = "PortraitSafeCap";
-    private const string ExpandSpacerName = "PortraitExpandSpacer";
     private const string RelicPagerName = "PortraitRelicPager";
     private const string RoomPillName = "PortraitRoomPill";
     private const string TopBarTypeName = "MegaCrit.Sts2.Core.Nodes.CommonUi.NTopBar";
@@ -27,22 +26,15 @@ internal sealed class PortraitLayout
     private const string EarlyAccessDisclaimerTypeName = "MegaCrit.Sts2.Core.Nodes.Screens.MainMenu.NEarlyAccessDisclaimer";
     private const float DefaultCapHeight = 162f;
     private const float MinCapHeight = 136f;
-    private const float TopBarRowHeight = PortraitBands.TopBarRowHeight;
     // The right margin the game's scene gives the top bar's boss icon.
     private const int BossIconMarginRight = 4;
-    // Relics are 96 units (33 points), ten to a row, so a page of two rows holds 18 with the pager taking two places.
-    private const float PortraitRelicSize = 96f;
+    private const float PortraitRelicSize = PortraitCombatMath.RelicRowHeight;
     private const float DesktopRelicSize = 68f;
-    private const int PortraitRelicsPerPage = 18;
-    // Sizes for a finger. A potion slot is 44 points (127 units) in its own row under the top bar, paired with
-    // right-aligned floor and boss icons on the same row. Map, deck and settings buttons stay above 44 points wide
-    // with enlarged icons and touch areas reaching up into the safe cap.
-    private const string PotionRowName = "PotionMarginifier";
     private const float PotionSlotSize = PortraitBands.MinTarget;
     private const float PotionPictureScale = 1.5f;
     private const float TopBarButtonWidth = 132f;
     private const float TopBarRowInset = 4f;
-    private const float TopBarTouchRise = PortraitBands.MinTarget - (TopBarRowHeight - TopBarRowInset);
+    private const float TopBarTouchRise = PortraitBands.MinTarget - (PortraitBands.TopBarRowHeight - TopBarRowInset);
     private const int TopBarNumberFontSize = 50;
     private const float TopBarIconWidth = 66f;
     private const float TopBarRightIconScale = 1.5f;
@@ -101,15 +93,19 @@ internal sealed class PortraitLayout
     private readonly PortraitScreenFit _fit = new();
     private readonly PortraitMenuLayout _menus = new();
     private readonly PortraitOverlayLayout _overlays = new();
-    private static PortraitLayout? _instance;
+    internal static PortraitLayout? Current { get; private set; }
     private SceneTree? _tree;
     private FieldInfo? _topBarHideTween;
     // The run's top bar and relic strip, as last laid out in portrait (see KeepRunBarsInPlace).
     private ulong _runTopBarId;
     private ulong _runRelicsId;
+    private readonly BlitzMapLayout _blitzMap = new();
     private bool _applyQueued;
     private bool _applying;
     private int _switchGeneration;
+    private const int LandscapeSettleFrames = 30;
+    private int _landscapeSettleFrames;
+    private float _appliedCapHeight;
 
     // Track which orientation currently owns live layout mutations so every flip restores desktop state first.
     private bool _needsRestore;
@@ -117,7 +113,7 @@ internal sealed class PortraitLayout
     public void Attach(SceneTree tree, bool initialPortrait)
     {
         if (_tree != null) Detach();
-        _instance = this;
+        Current = this;
         _tree = tree;
         SafeAreaCanvas.SetPortrait(initialPortrait);
         tree.Root.SizeChanged += OnRootSizeChanged;
@@ -136,7 +132,7 @@ internal sealed class PortraitLayout
         RenderingServer.FramePreDraw -= OnFramePreDraw;
         LandscapeSafeArea.RemoveHitPads(_hitTargets, _hitHolders);
         _portraitSettings.Clear();
-        if (ReferenceEquals(_instance, this)) _instance = null;
+        if (ReferenceEquals(Current, this)) Current = null;
         _tree = null;
     }
 
@@ -153,8 +149,6 @@ internal sealed class PortraitLayout
 
     private async Task FollowGeometryRotationAsync(SceneTree tree, bool portrait, int generation)
     {
-        bool applied = false;
-        int settleRemaining = 30;
         for (int frame = 0; frame < 60; frame++)
         {
             if (_switchGeneration != generation || !GodotObject.IsInstanceValid(tree.Root)) return;
@@ -162,34 +156,21 @@ internal sealed class PortraitLayout
             if (_switchGeneration != generation || !GodotObject.IsInstanceValid(tree.Root)) return;
             Vector2I size = DisplayServer.WindowGetSize();
             bool rotated = portrait ? size.Y >= size.X : size.X >= size.Y;
-            if (!applied && rotated && frame >= 2)
+            if (rotated && frame >= 2)
             {
-                applied = true;
+                if (!portrait) _landscapeSettleFrames = LandscapeSettleFrames;
                 UpdateWindowCanvas(tree.Root);
                 ApplyImmediate();
                 FinishRestore(portrait);
                 GD.Print($"Orientation switched live to {(portrait ? "portrait" : "landscape")}: window {size.X}x{size.Y}, canvas {tree.Root.ContentScaleSize.X}x{tree.Root.ContentScaleSize.Y}.");
+                if (SafeAreaCanvas.DebugState() is { } state) GD.Print($"Safe area state: {state} displaySafe={DisplayServer.GetDisplaySafeArea()}.");
                 if (ScreenOrientation.GestureState() is { } gestures) GD.Print($"Edge gestures: {gestures}.");
-                if (portrait) return;
-                continue;
-            }
-            if (applied && !portrait)
-            {
-                // UIKit can finish updating safeAreaInsets several frames after bounds flip during rotation animation.
-                SyncLandscapeCanvas();
-                if (--settleRemaining <= 0) return;
+                return;
             }
         }
-        if (!applied)
-        {
-            UpdateWindowCanvas(tree.Root);
-            ApplyImmediate();
-            FinishRestore(portrait);
-        }
-        else if (!portrait)
-        {
-            SyncLandscapeCanvas();
-        }
+        UpdateWindowCanvas(tree.Root);
+        ApplyImmediate();
+        FinishRestore(portrait);
     }
 
     /// <summary>Applies a landscape Screen Fit choice at once, without a restart.</summary>
@@ -206,7 +187,7 @@ internal sealed class PortraitLayout
     }
 
     /// <summary>Ensures the landscape root window matches SafeAreaCanvas.Layout without altering portrait state.</summary>
-    public void SyncLandscapeCanvas()
+    public void SyncLandscapeCanvas(bool reattach = false)
     {
         if (_tree == null || !GodotObject.IsInstanceValid(_tree.Root) || SafeAreaCanvas.IsPortrait) return;
         Window root = _tree.Root;
@@ -220,6 +201,11 @@ internal sealed class PortraitLayout
             root.ContentScaleAspect = desiredAspect;
             root.ContentScaleSize = desiredSize;
             GD.Print($"Landscape canvas synced: fit={SafeAreaCanvas.ScreenFit} sideInset={SafeAreaCanvas.SideInset():0.####} window={size.X}x{size.Y} canvas={cw}x{ch} ({desiredAspect}).");
+        }
+        else if (reattach)
+        {
+            // Godot attaches its screen rectangle after SizeChanged. A nested resize can leave the old rectangle in use.
+            root.ContentScaleSize = desiredSize;
         }
     }
 
@@ -241,7 +227,8 @@ internal sealed class PortraitLayout
 
     private void OnRootSizeChanged()
     {
-        if (!SafeAreaCanvas.IsPortrait) SyncLandscapeCanvas();
+        // A fold can resize the game without an orientation request. UIKit updates the insets after the bounds.
+        if (!SafeAreaCanvas.IsPortrait) _landscapeSettleFrames = LandscapeSettleFrames;
         QueueApply();
     }
 
@@ -272,12 +259,13 @@ internal sealed class PortraitLayout
         if (!SafeAreaCanvas.IsPortrait) return;
         _needsRestore = true;
         float capHeight = ComputeCapHeight(_tree.Root);
+        if (capHeight != _appliedCapHeight) QueueApply();
         float relicBandHeight = CurrentRelicBandHeight(_tree.Root);
         float stageTopY = capHeight + PortraitBands.RunContentTopForRelics(relicBandHeight);
         _combat.OnProcessFrame(_tree, capHeight, stageTopY);
         _between.OnProcessFrame(_tree.Root, capHeight, relicBandHeight);
         _fit.OnProcessFrame(_tree.Root);
-        _menus.OnProcessFrame(_tree.Root, capHeight);
+        _menus.OnProcessFrame(_tree.Root);
         _overlays.OnProcessFrame(_tree.Root, relicBandHeight);
         foreach (ulong id in _portraitSettings)
             if (GodotObject.InstanceFromId(id) is NSettingsScreen settings && GodotObject.IsInstanceValid(settings) && settings.IsVisibleInTree())
@@ -289,6 +277,7 @@ internal sealed class PortraitLayout
         if (_tree == null || !GodotObject.IsInstanceValid(_tree.Root))
             return;
         if (!SafeAreaCanvas.IsPortrait) return;
+        _blitzMap.Fit();
         // The game's opening tweens run after ProcessFrame and before the frame is drawn.
         KeepRunBarsInPlace();
         _between.OnFramePreDraw(_tree.Root);
@@ -299,6 +288,8 @@ internal sealed class PortraitLayout
     {
         float canvasHeight = Math.Max(root.GetVisibleRect().Size.Y, SafeAreaCanvas.MinPortraitHeight);
         double insetFraction = SafeAreaCanvas.TopInset();
+        if (insetFraction == 0 && PortraitCombatMath.UseBottomRow(canvasHeight))
+            return DefaultCapHeight - ModifierHeight;
         float capHeight = insetFraction > 0 ? MathF.Ceiling((float)(insetFraction * canvasHeight)) : DefaultCapHeight;
         return Math.Max(capHeight, MinCapHeight);
     }
@@ -341,6 +332,8 @@ internal sealed class PortraitLayout
         bool portrait = SafeAreaCanvas.IsPortrait;
         if (!portrait)
         {
+            LandscapeSafeBounds landscapeSafe = LandscapeSafeArea.Measure(_tree.Root);
+            var canvasSize = new Vector2(landscapeSafe.CanvasWidth, landscapeSafe.CanvasHeight);
             if (_needsRestore)
             {
                 RestoreLandscape(_tree.Root);
@@ -350,7 +343,9 @@ internal sealed class PortraitLayout
         }
         _needsRestore = true;
         float canvasHeight = Math.Max(_tree.Root.GetVisibleRect().Size.Y, SafeAreaCanvas.MinPortraitHeight);
+        MeasureRunInfo(PortraitCombatMath.UseBottomRow(canvasHeight) && SafeAreaCanvas.TopInset() == 0);
         float capHeight = ComputeCapHeight(_tree.Root);
+        _appliedCapHeight = capHeight;
 
         foreach (Node node in Traverse(_tree.Root))
         {
@@ -389,7 +384,7 @@ internal sealed class PortraitLayout
 
     private void RestoreLandscape(Node root)
     {
-        _combat.RestoreLandscape(root);
+        _combat.RestoreLandscape();
         _between.RestoreLandscape();
         _fit.RestoreLandscape();
         _menus.RestoreLandscape();
@@ -426,29 +421,9 @@ internal sealed class PortraitLayout
                 {
                     if (control.GetNodeOrNull<CanvasItem>(SafeCapName) is { } cap) cap.Visible = false;
                     if (control.GetNodeOrNull<CanvasItem>(RoomPillName) is { } roomPill) roomPill.Visible = false;
-                    if (control.GetNodeOrNull<CanvasItem>("LeftAlignedStuff/" + ExpandSpacerName) is { } spacer) spacer.Visible = false;
-                    if (control.GetNodeOrNull<Node>("%TimerContainer") is { } timer && timer.HasMethod("RefreshVisibility"))
-                        timer.Call("RefreshVisibility");
-                    // The run populates this row after the top bar enters the tree.
-                    if (control.GetNodeOrNull<Control>("%Modifiers") is { } modifiers)
-                        modifiers.Visible = modifiers.GetChildren().OfType<Control>().Any();
-                    if (control.GetNodeOrNull<Control>("LeftAlignedStuff") is { } leftBox)
-                    {
-                        if (control.GetNodeOrNull<Control>(PotionRowName) is { } potionRow && potionRow.GetParent() != leftBox)
-                        {
-                            // Back into the top bar's row, after the gold, where the game's scene has it.
-                            potionRow.Reparent(leftBox, keepGlobalTransform: false);
-                            int after = leftBox.GetNodeOrNull<Node>("TopBarGold")?.GetIndex() ?? 2;
-                            leftBox.MoveChild(potionRow, Math.Min(after + 1, leftBox.GetChildCount() - 1));
-                        }
-                        if (control.GetNodeOrNull<Control>("%RoomIcons") is { } roomIcons && roomIcons.GetParent() != leftBox)
-                        {
-                            roomIcons.Reparent(leftBox, keepGlobalTransform: false);
-                            int before = leftBox.GetNodeOrNull<Node>("Modifiers")?.GetIndex() ?? leftBox.GetChildCount() - 1;
-                            leftBox.MoveChild(roomIcons, Math.Min(before, leftBox.GetChildCount() - 1));
-                        }
-                    }
-                    foreach (string hitName in new[] { "%TopBarPortraitTip", "%FloorIcon", "%BossIcon" })
+                    _runInfoHeight = 0;
+                    RunTopBar.Restore(control);
+                    foreach (string hitName in new[] { "%TopBarPortraitTip", "%RoomIcon", "%FloorIcon", "%BossIcon" })
                         if (control.GetNodeOrNull<Control>(hitName) is { } hitTarget) PhoneHitArea.Remove(hitTarget);
                     RestorePotionHoldersLandscape(control);
                 }
@@ -564,6 +539,7 @@ internal sealed class PortraitLayout
                 PortraitControlSnapshot snap = Capture(topControl, captureVisible: false);
                 topControl.OffsetTop = snap.InitialOffsetTop + capHeight;
                 topControl.OffsetBottom = snap.InitialOffsetBottom + capHeight;
+                if (topControlName == "ChangeProfileButton") PortraitSubmenuLayout.LayoutProfileShortcut(topControl);
                 if (topControlName != "ReleaseInfo") GrowToMinTarget(topControl);
             }
         }
@@ -691,6 +667,7 @@ internal sealed class PortraitLayout
                     panel.PivotOffset = Vector2.Zero;
                     float fit = SettingsRowsWidth / inputWidth;
                     panel.Scale = new Vector2(fit, fit);
+                    PortraitSubmenuLayout.LayoutInputBindings(panel);
                     GrowSettingsTargets(panel);
                     continue;
                 }
@@ -881,20 +858,27 @@ internal sealed class PortraitLayout
         safeCap.OffsetBottom = capHeight + 4f;
         safeCap.Visible = true;
 
-        if (topBar.GetNodeOrNull<Control>("%BgImage") is { } bgImage)
+        if (topBar.GetNodeOrNull<Control>("BgImage") is { } bgImage)
         {
             Capture(bgImage, captureVisible: false);
             // Keep desktop OffsetLeft=-1280 and OffsetRight=1280 so top_bar.tres keeps its 1:1 horizontal stone grain.
             bgImage.OffsetTop = capHeight - 12f;
-            bgImage.OffsetBottom = capHeight + TopBarRowHeight + 12f;
+            bgImage.OffsetBottom = capHeight + PortraitBands.TopBarRowHeight + 12f;
         }
 
         // The row's boxes start above the row, in the safe cap, so what they hold is 44 points tall to a finger. Each
         // picture is kept in the row itself by a top margin or by sitting at the bottom of its box.
         float rowTop = capHeight + TopBarRowInset - TopBarTouchRise;
-        float rowBottom = capHeight + TopBarRowHeight;
+        float rowBottom = capHeight + PortraitBands.TopBarRowHeight;
         int rise = (int)TopBarTouchRise;
-        float rightWidth = 3f * TopBarButtonWidth;
+        float rightWidth = (RunTopBar.IsBlitz(topBar) ? 2f : 3f) * TopBarButtonWidth;
+        bool compact = topBar.GetNodeOrNull<Control>("%TimerContainer") is { Visible: true } &&
+            topBar.Size.X - rightWidth < 820f;
+        if (topBar.GetNodeOrNull<Control>("%TimerLabel") is { } time)
+        {
+            Vector2 minimum = Capture(time, captureVisible: false).InitialCustomMinimumSize;
+            time.CustomMinimumSize = compact ? new Vector2(Math.Min(100f, minimum.X), minimum.Y) : minimum;
+        }
 
         if (topBar.GetNodeOrNull<HBoxContainer>("RightAlignedStuff") is { } rightBox)
         {
@@ -907,13 +891,10 @@ internal sealed class PortraitLayout
             rightBox.OffsetBottom = rowBottom;
             rightBox.AddThemeConstantOverride("separation", 0);
 
-            foreach (string hiddenName in new[] { "Padding", "SaveIndicator", "TimerContainer" })
+            if (rightBox.GetNodeOrNull<Control>("Padding") is { } padding)
             {
-                if (rightBox.GetNodeOrNull<Control>(hiddenName) is { } hidden)
-                {
-                    Capture(hidden, captureVisible: true);
-                    hidden.Visible = false;
-                }
+                Capture(padding, captureVisible: true);
+                padding.Visible = false;
             }
 
             foreach (string btnName in new[] { "%Map", "%Deck", "%PauseButton" })
@@ -926,7 +907,7 @@ internal sealed class PortraitLayout
                     // Keep the inner 64x64 box centered so the game's hover/spin pivot on Icon stays centered,
                     // and scale the wrapper Control around its center to enlarge the drawn icon.
                     int spareX = (int)TopBarButtonWidth - 64;
-                    int spareY = (int)(TopBarRowHeight - TopBarRowInset) - 64;
+                    int spareY = (int)(PortraitBands.TopBarRowHeight - TopBarRowInset) - 64;
                     btn.AddThemeConstantOverride("margin_left", spareX / 2);
                     btn.AddThemeConstantOverride("margin_right", spareX - spareX / 2);
                     btn.AddThemeConstantOverride("margin_top", spareY / 2 + rise);
@@ -943,7 +924,7 @@ internal sealed class PortraitLayout
                     // Deck: the picture is centred in a box that fills the button.
                     Capture(pictureBox, captureVisible: false);
                     pictureBox.OffsetTop = rise;
-                    pictureBox.PivotOffset = new Vector2(TopBarButtonWidth * 0.5f, (TopBarRowHeight - TopBarRowInset) * 0.5f);
+                    pictureBox.PivotOffset = new Vector2(TopBarButtonWidth * 0.5f, (PortraitBands.TopBarRowHeight - TopBarRowInset) * 0.5f);
                     pictureBox.Scale = new Vector2(TopBarDeckIconScale, TopBarDeckIconScale);
                     if (btn.GetNodeOrNull<Control>("DeckCardCount") is { } deckCount)
                         SetFontSize(deckCount, TopBarDeckCountFontSize);
@@ -960,7 +941,7 @@ internal sealed class PortraitLayout
             leftBox.OffsetRight = -(rightWidth + 18f);
             leftBox.OffsetTop = rowTop;
             leftBox.OffsetBottom = rowBottom;
-            leftBox.AddThemeConstantOverride("separation", 14);
+            leftBox.AddThemeConstantOverride("separation", compact ? 6 : 14);
 
             float badgeRoom = 0f;
             if (topBar.GetNodeOrNull<Control>("%TopBarPortraitTip") is { } portraitTip)
@@ -1048,9 +1029,7 @@ internal sealed class PortraitLayout
                 }
             }
 
-            // The potion tray (PotionMarginifier) and RoomIcons (floor and boss) leave the top bar's LeftAlignedStuff row and are
-            // reparented to the top bar itself, placed on a second line below it: the potions on the left, RoomIcons on the right.
-            Control? potionRow = topBar.GetNodeOrNull<Control>(PotionRowName) ?? leftBox.GetNodeOrNull<Control>(PotionRowName);
+            Control? potionRow = topBar.GetNodeOrNull<Control>(RunTopBar.Tray) ?? leftBox.GetNodeOrNull<Control>(RunTopBar.Tray);
             if (potionRow != null)
             {
                 Capture(potionRow, captureVisible: false);
@@ -1071,8 +1050,9 @@ internal sealed class PortraitLayout
             if (topBar.GetNodeOrNull<Control>("%PotionContainer/MarginContainer") is { } trayMargin)
             {
                 Capture(trayMargin, captureVisible: false);
-                trayMargin.AddThemeConstantOverride("margin_left", 10);
-                trayMargin.AddThemeConstantOverride("margin_right", 10);
+                int side = BeltCount(topBar) == 5 ? 6 : 10;
+                trayMargin.AddThemeConstantOverride("margin_left", side);
+                trayMargin.AddThemeConstantOverride("margin_right", side);
                 trayMargin.AddThemeConstantOverride("margin_top", 2);
                 trayMargin.AddThemeConstantOverride("margin_bottom", 2);
             }
@@ -1085,26 +1065,35 @@ internal sealed class PortraitLayout
                 potionRow.AnchorRight = 0f;
                 potionRow.AnchorTop = 0f;
                 potionRow.AnchorBottom = 0f;
-                potionRow.Position = new Vector2(10f, capHeight + TopBarRowHeight + 2f);
+                potionRow.Position = new Vector2(10f, capHeight + PortraitBands.TopBarRowHeight + 2f);
                 // A control outside a container never shrinks by itself: after a slot is removed, take the row's own size.
                 potionRow.ResetSize();
             }
 
-            if (leftBox.GetNodeOrNull<Control>(ExpandSpacerName) is { } oldSpacer)
-                oldSpacer.Visible = false;
-
-            Control? roomIcons = topBar.GetNodeOrNull<Control>("%RoomIcons") ?? leftBox.GetNodeOrNull<Control>("RoomIcons");
+            Control? roomIcons = topBar.GetNodeOrNull<Control>("RoomIcons") ?? leftBox.GetNodeOrNull<Control>("RoomIcons");
             if (roomIcons != null)
             {
                 Capture(roomIcons, captureVisible: false);
                 if (roomIcons.GetParent() != topBar)
                     roomIcons.Reparent(topBar, keepGlobalTransform: false);
                 roomIcons.AddThemeConstantOverride("separation", 22);
-
-                if (roomIcons.GetNodeOrNull<Control>("RoomIconResizer") is { } roomIconResizer)
+                if (roomIcons.GetNodeOrNull<Control>("RoomIconResizer") is { } resizer)
                 {
-                    Capture(roomIconResizer, captureVisible: true);
-                    roomIconResizer.Visible = false;
+                    Capture(resizer, captureVisible: false);
+                    resizer.AddThemeConstantOverride("margin_top", 0);
+                }
+
+                if (topBar.GetNodeOrNull<Control>("%RoomIcon") is { } room)
+                {
+                    Capture(room, captureVisible: false);
+                    room.CustomMinimumSize = new Vector2(89f, 96f);
+                    if (room.GetNodeOrNull<Control>("Icon") is { } icon)
+                    {
+                        Capture(icon, captureVisible: false);
+                        icon.OffsetLeft = -36f;
+                        icon.OffsetRight = 36f;
+                    }
+                    LandscapeSafeArea.EnsureHitPad(room, PortraitBands.MinTarget, PortraitBands.MinTarget, _hitTargets, _hitHolders);
                 }
                 if (topBar.GetNodeOrNull<Control>("%FloorIcon") is { } floorIcon)
                 {
@@ -1133,19 +1122,16 @@ internal sealed class PortraitLayout
                 if (topBar.GetNodeOrNull<Control>("%BossIcon") is { } bossIcon)
                 {
                     Capture(bossIcon, captureVisible: false);
-                    if (bossIcon.GetNodeOrNull<Control>("Icon") is { } bossTexture)
-                    {
-                        Capture(bossTexture, captureVisible: false);
-                        bossTexture.CustomMinimumSize = new Vector2(68f, 68f);
-                    }
+                    int overhang = RunTopBar.FitBoss(bossIcon, 68, c => Capture(c, captureVisible: false));
                     bossIcon.AddThemeConstantOverride("margin_left", 8);
-                    bossIcon.AddThemeConstantOverride("margin_right", BossIconMarginRight + 10 + (int)MathF.Ceiling(SecondBossIconOverhang(bossIcon)));
+                    bossIcon.AddThemeConstantOverride("margin_right", BossIconMarginRight + 10 + overhang);
                     bossIcon.AddThemeConstantOverride("margin_top", 12);
                     bossIcon.AddThemeConstantOverride("margin_bottom", 12);
                     LandscapeSafeArea.EnsureHitPad(bossIcon, PortraitBands.MinTarget, PortraitBands.MinTarget, _hitTargets, _hitHolders);
                 }
 
-                float roomRowTop = capHeight + TopBarRowHeight + 18f;
+                float roomRowTop = capHeight + PortraitBands.TopBarRowHeight + 18f;
+                if (BeltCount(topBar) >= 6) roomRowTop = capHeight + PortraitBands.BaseHeight + 8f;
                 float roomRowHeight = 96f;
                 roomIcons.AnchorLeft = 1f;
                 roomIcons.AnchorRight = 1f;
@@ -1173,8 +1159,7 @@ internal sealed class PortraitLayout
                 roomPill.Visible = roomIcons.Visible;
             }
 
-            if (topBar.GetNodeOrNull<Control>("%Modifiers") is { } modifiers)
-                modifiers.Visible = false;
+            LayoutRunInfo(topBar, capHeight, potionRow, roomIcons, leftBox, rightWidth);
         }
 
         if (topBar.GetNodeOrNull<Control>("GoldPopup") is { } goldPopup)
@@ -1193,17 +1178,25 @@ internal sealed class PortraitLayout
             holdersBox.ChildOrderChanged += QueueApply;
         if (topBar.GetNodeOrNull<Control>("%TimerContainer") is { } timer)
         {
-            timer.VisibilityChanged += () =>
-            {
-                if (SafeAreaCanvas.IsPortrait && timer.Visible)
-                    timer.Visible = false;
-            };
+            timer.VisibilityChanged += QueueApply;
+            timer.Resized += QueueApply;
         }
+        if (topBar.GetNodeOrNull<Control>("%TopBarGold") is { } gold)
+            gold.Resized += QueueApply;
+        if (topBar.GetNodeOrNull<Control>("%TopBarHp") is { } hp)
+            hp.Resized += QueueApply;
+        if (topBar.GetNodeOrNull<Container>("%Modifiers") is { } modifiers)
+        {
+            modifiers.ChildOrderChanged += QueueApply;
+            modifiers.SortChildren += () => RunTopBar.WrapModifiers(modifiers);
+        }
+        if (topBar.GetNodeOrNull<Control>("%BlitzMapPoints") is { } points)
+            points.ChildOrderChanged += QueueApply;
         if (topBar.GetNodeOrNull<Control>("%AscensionIcon") is { } ascensionIcon)
             ascensionIcon.VisibilityChanged += QueueApply;
         if (topBar.GetNodeOrNull<Control>("%BossIcon") is { } bossIcon)
             bossIcon.VisibilityChanged += QueueApply;
-        if (topBar.GetNodeOrNull<Control>("%RoomIcons") is { } roomIcons)
+        if (topBar.GetNodeOrNull<Control>("LeftAlignedStuff/RoomIcons") is { } roomIcons)
             roomIcons.Resized += QueueApply;
         if (topBar.GetNodeOrNull<Control>("%BossIcon/Icon") is { } bossTexture)
         {
@@ -1256,19 +1249,6 @@ internal sealed class PortraitLayout
         return pill;
     }
 
-    /// <summary>How far a shown second boss icon reaches past the right edge of the first one, zero when there is none.</summary>
-    private static float SecondBossIconOverhang(Control bossIcon)
-    {
-        if (bossIcon.GetNodeOrNull<Control>("Icon") is not { } first) return 0f;
-        float overhang = 0f;
-        foreach (Control child in first.GetChildren().OfType<Control>())
-        {
-            if (child.Name.ToString() == "Outline" || PhoneHitArea.IsPadNode(child) || !child.Visible || child.IsQueuedForDeletion()) continue;
-            overhang = Math.Max(overhang, child.Position.X + child.Size.X * child.Scale.X - first.Size.X);
-        }
-        return overhang;
-    }
-
     private void RefreshPotionHoldersPortrait(Control topBar)
     {
         if (topBar.GetNodeOrNull<HBoxContainer>("%PotionContainer/MarginContainer/PotionHolders") is not { } holdersBox) return;
@@ -1281,14 +1261,14 @@ internal sealed class PortraitLayout
                 holders.Add(holder);
         }
 
-        float holderSize = holders.Count >= 6 ? 114f : PotionSlotSize;
-        holdersBox.AddThemeConstantOverride("separation", 4);
+        float holderWidth = Math.Min(PotionSlotSize, MathF.Floor((topBar.Size.X - 36f) / Math.Max(1, holders.Count)) - 4f);
+        holdersBox.AddThemeConstantOverride("separation", holders.Count == 5 ? 2 : 4);
 
         foreach (Control holder in holders)
         {
             Capture(holder, captureVisible: false);
-            holder.CustomMinimumSize = new Vector2(holderSize, holderSize);
-            holder.Size = new Vector2(holderSize, holderSize);
+            holder.CustomMinimumSize = new Vector2(holderWidth, PotionSlotSize);
+            holder.Size = new Vector2(holderWidth, PotionSlotSize);
             WirePotionHolder(holder);
             if (holder.GetNodeOrNull<Control>("%EmptyIcon") is { } emptyIcon)
             {
@@ -1299,7 +1279,7 @@ internal sealed class PortraitLayout
                 emptyIcon.OffsetLeft = emptyIcon.OffsetTop = -30f;
                 emptyIcon.OffsetRight = emptyIcon.OffsetBottom = 30f;
             }
-            ScaleChildPotions(holder, PotionPictureScale / 0.9f);
+            ScaleChildPotions(holder, Math.Min(PotionPictureScale / 0.9f, (holderWidth - 6f) / 60f));
         }
     }
 
@@ -1350,7 +1330,7 @@ internal sealed class PortraitLayout
         SaveRelicOriginalPos(inventory);
 
         float topY = capHeight + PortraitBands.TopBarHeight + PortraitCombatMath.RelicBandTopGap;
-        float bandHeight = PortraitCombatMath.ComputeRelicBandHeight(GetRelicHolders(inventory).Count);
+        float bandHeight = RelicBandHeight(inventory);
         inventory.AnchorLeft = 0f;
         inventory.AnchorRight = 1f;
         inventory.AnchorTop = 0f;
@@ -1359,8 +1339,7 @@ internal sealed class PortraitLayout
         inventory.OffsetRight = -20f;
         inventory.OffsetTop = topY;
         inventory.OffsetBottom = topY + Math.Max(0f, bandHeight - PortraitCombatMath.RelicBandTopGap);
-        inventory.AddThemeConstantOverride("h_separation", 8);
-        inventory.AddThemeConstantOverride("v_separation", 8);
+        inventory.AddThemeConstantOverride("v_separation", PortraitCombatMath.RelicRowSpacing);
 
         var portraitOrigin = new Vector2(20f, topY);
         SetRelicOriginalPos(inventory, portraitOrigin);
@@ -1371,22 +1350,54 @@ internal sealed class PortraitLayout
     }
 
     internal static float ActiveRelicBandHeight(Window? root) =>
-        _instance != null && root != null && GodotObject.IsInstanceValid(root)
-            ? _instance.CurrentRelicBandHeight(root)
+        Current != null && root != null && GodotObject.IsInstanceValid(root)
+            ? Current.CurrentRelicBandHeight(root)
             : PortraitBands.RelicBandHeight;
+
+    internal static float VisibleRunHeight(Window root) =>
+        Current is { _runTopBarId: not 0 } layout &&
+        GodotObject.InstanceFromId(layout._runTopBarId) is Control bar && bar.IsVisibleInTree()
+            ? PortraitBands.RunContentTopForRelics(layout.CurrentRelicBandHeight(root))
+            : 0f;
+
+    internal FlowContainer? VisibleRelicInventory =>
+        _runRelicsId != 0 && GodotObject.InstanceFromId(_runRelicsId) is FlowContainer inventory &&
+        inventory.IsInsideTree() && inventory.IsVisibleInTree() ? inventory : null;
+
+    internal bool RelicsEndBefore(float x)
+    {
+        if (VisibleRelicInventory is not { } inventory) return false;
+        foreach (Node child in inventory.GetChildren())
+            if (child is Control { Visible: true } holder && holder.GetGlobalRect().End.X > x) return false;
+        return true;
+    }
+
+    private int PortraitRelicsPerPage(int total)
+    {
+        int rows = _runInfoHeight > ModifierHeight ? 1 : 2;
+        int capacity = rows * PortraitCombatMath.RelicsPerRow;
+        return total > capacity ? capacity - 2 : capacity;
+    }
+
+    private float RelicBandHeight(FlowContainer inventory)
+    {
+        int count = GetRelicHolders(inventory).Count;
+        float height = PortraitCombatMath.ComputeRelicBandHeight(Math.Min(count, PortraitRelicsPerPage(count)));
+        return count == 0 ? height : Math.Max(PortraitBands.MinTarget, height);
+    }
 
     private float CurrentRelicBandHeight(Window root)
     {
         if (_runRelicsId != 0 && GodotObject.InstanceFromId(_runRelicsId) is FlowContainer cached &&
             GodotObject.IsInstanceValid(cached) && cached.IsInsideTree())
-            return PortraitCombatMath.ComputeRelicBandHeight(GetRelicHolders(cached).Count);
+            return RelicBandHeight(cached);
 
         foreach (Node node in Traverse(root))
         {
             if (node is FlowContainer flow && flow.GetType().FullName == RelicInventoryTypeName)
             {
                 _runRelicsId = flow.GetInstanceId();
-                return PortraitCombatMath.ComputeRelicBandHeight(GetRelicHolders(flow).Count);
+                return RelicBandHeight(flow);
             }
         }
         return PortraitBands.RelicBandHeight;
@@ -1405,10 +1416,17 @@ internal sealed class PortraitLayout
     {
         var holders = GetRelicHolders(inventory);
         float scale = PortraitRelicSize / DesktopRelicSize;
+        int spacing = RunTopBar.RelicSpacing(holders.Count, inventory.Size.X, PortraitRelicSize,
+            PortraitCombatMath.RelicRowSpacing, PortraitBands.MinTarget);
+        inventory.AddThemeConstantOverride("h_separation", spacing);
+        bool singleRow = holders.Count <= PortraitCombatMath.RelicsPerRow;
+        float above = singleRow ? PortraitCombatMath.RelicBandTopGap : PortraitCombatMath.RelicRowSpacing * 0.5f;
+        float below = singleRow ? PortraitBands.MinTarget - PortraitRelicSize - above : above;
 
         foreach (Control holder in holders)
         {
             holder.CustomMinimumSize = new Vector2(PortraitRelicSize, PortraitRelicSize);
+            PhoneHitArea.Grow(holder, spacing * 0.5f, above, spacing * 0.5f, below);
             if ((holder.GetNodeOrNull<Control>("%Relic") ?? holder.GetNodeOrNull<Control>("Relic")) is { } relicNode)
             {
                 relicNode.PivotOffset = Vector2.Zero;
@@ -1417,7 +1435,8 @@ internal sealed class PortraitLayout
         }
 
         ulong invId = inventory.GetInstanceId();
-        if (holders.Count <= PortraitRelicsPerPage)
+        int perPage = PortraitRelicsPerPage(holders.Count);
+        if (holders.Count <= perPage)
         {
             _relicPages.Remove(invId);
             foreach (Control holder in holders) holder.Visible = true;
@@ -1426,19 +1445,19 @@ internal sealed class PortraitLayout
             return;
         }
 
-        int pageCount = (holders.Count + PortraitRelicsPerPage - 1) / PortraitRelicsPerPage;
+        int pageCount = (holders.Count + perPage - 1) / perPage;
         int page = _relicPages.TryGetValue(invId, out int storedPage) ? Math.Clamp(storedPage, 0, pageCount - 1) : 0;
         _relicPages[invId] = page;
 
-        int start = page * PortraitRelicsPerPage;
-        int end = Math.Min(start + PortraitRelicsPerPage, holders.Count);
+        int start = page * perPage;
+        int end = Math.Min(start + perPage, holders.Count);
         for (int i = 0; i < holders.Count; i++)
             holders[i].Visible = i >= start && i < end;
 
         Button pager = EnsureRelicPager(inventory);
         var label = pager.GetNode<Label>("PagerLabel");
         label.Text = page == 0
-            ? $"+{holders.Count - PortraitRelicsPerPage} ({holders.Count})"
+            ? $"+{holders.Count - perPage} ({holders.Count})"
             : $"{start + 1}-{end} ({holders.Count})";
         pager.Visible = true;
         int lastIndex = inventory.GetChildCount() - 1;
@@ -1499,8 +1518,9 @@ internal sealed class PortraitLayout
         {
             if (GodotObject.InstanceFromId(invId) is not FlowContainer inv || !GodotObject.IsInstanceValid(inv)) return;
             int total = GetRelicHolders(inv).Count;
-            if (total <= PortraitRelicsPerPage) return;
-            int pages = (total + PortraitRelicsPerPage - 1) / PortraitRelicsPerPage;
+            int perPage = PortraitRelicsPerPage(total);
+            if (total <= perPage) return;
+            int pages = (total + perPage - 1) / perPage;
             int current = _relicPages.TryGetValue(invId, out int p) ? p : 0;
             _relicPages[invId] = (current + 1) % pages;
             RefreshRelicPagingPortrait(inv);
@@ -1522,6 +1542,7 @@ internal sealed class PortraitLayout
 
         foreach (Control holder in GetRelicHolders(inventory))
         {
+            PhoneHitArea.Remove(holder);
             holder.CustomMinimumSize = new Vector2(DesktopRelicSize, DesktopRelicSize);
             holder.Visible = true;
             if ((holder.GetNodeOrNull<Control>("%Relic") ?? holder.GetNodeOrNull<Control>("Relic")) is { } relicNode)

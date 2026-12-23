@@ -5,12 +5,7 @@ using Godot;
 
 namespace STS2Mobile.GameHost;
 
-/// <summary>
-/// Portrait reflows for the main menu side screens that are used on every run: the multiplayer host mode cards wrap into
-/// rows of two, and character select stacks the character art over the info panel at full size. Every edit is captured first so
-/// turning Portrait Mode off restores the desktop layout live.
-/// </summary>
-internal sealed class PortraitMenuLayout
+internal sealed partial class PortraitMenuLayout
 {
     private const string Ns = "MegaCrit.Sts2.Core.Nodes.Screens.";
     public const string SingleplayerTypeName = Ns + "MainMenu.NSingleplayerSubmenu";
@@ -18,33 +13,20 @@ internal sealed class PortraitMenuLayout
     public const string CharacterSelectTypeName = Ns + "CharacterSelect.NCharacterSelectScreen";
     // Blitz picks a character on the same layout as character select (art, info panel, character buttons).
     public const string BlitzTypeName = Ns + "Blitz.NBlitzScreen";
+    public const string DreadTypeName = Ns + "Dread.NDreadScreen";
 
     public static readonly HashSet<string> WatchedTypeNames = new(StringComparer.Ordinal)
     {
-        MultiplayerHostTypeName, CharacterSelectTypeName, BlitzTypeName,
+        CharacterSelectTypeName, BlitzTypeName,
     };
 
-    private const string ModeFlowName = "PortraitModeFlow";
-    private const float ModeCardWidth = 362f;
-    private const float ModeCardHeight = 705f;
-    private const float ModeGap = 24f;
-    // BackButton sits at offset_top = -354 from the bottom edge; keep the mode cards above it.
-    private const float BackButtonBand = 368f;
-    private const float ReadableFontUnits = 11f * PortraitBands.UnitsPerPoint;
-
     private readonly Dictionary<ulong, PortraitControlSnapshot> _snapshots = new();
-    private readonly HashSet<ulong> _multiplayerHost = new();
     private readonly HashSet<ulong> _characterSelect = new();
-    private readonly Dictionary<ulong, int> _descriptionMaxFonts = new();
 
     public void ApplyNode(Control screen, string typeName, float capHeight, Vector2 canvas)
     {
         switch (typeName)
         {
-            case MultiplayerHostTypeName:
-                _multiplayerHost.Add(screen.GetInstanceId());
-                LayoutMultiplayerHost(screen, capHeight, canvas);
-                break;
             case CharacterSelectTypeName:
             case BlitzTypeName:
                 _characterSelect.Add(screen.GetInstanceId());
@@ -53,86 +35,12 @@ internal sealed class PortraitMenuLayout
         }
     }
 
-    public void OnProcessFrame(Window root, float capHeight)
+    public void OnProcessFrame(Window root)
     {
         Vector2 canvas = root.GetVisibleRect().Size;
-        foreach (ulong id in _multiplayerHost)
-            if (GodotObject.InstanceFromId(id) is Control screen && GodotObject.IsInstanceValid(screen) && screen.IsVisibleInTree())
-                FitModeFlow(screen, capHeight, canvas);
         foreach (ulong id in _characterSelect)
             if (GodotObject.InstanceFromId(id) is Control screen && GodotObject.IsInstanceValid(screen) && screen.IsVisibleInTree())
                 KeepCharacterSelect(screen, canvas);
-    }
-
-    private void LayoutMultiplayerHost(Control screen, float capHeight, Vector2 canvas)
-    {
-        if (screen.GetNodeOrNull<BoxContainer>("ButtonContainer") is not { } row) return;
-        var flow = screen.GetNodeOrNull<HFlowContainer>(ModeFlowName);
-        if (flow == null)
-        {
-            flow = new HFlowContainer { Name = ModeFlowName, MouseFilter = Control.MouseFilterEnum.Ignore, Alignment = FlowContainer.AlignmentMode.Center };
-            flow.AddThemeConstantOverride("h_separation", (int)ModeGap);
-            flow.AddThemeConstantOverride("v_separation", (int)ModeGap);
-            screen.AddChild(flow);
-            screen.MoveChild(flow, row.GetIndex() + 1);
-        }
-        foreach (Node child in row.GetChildren().ToList())
-        {
-            child.SetMeta("portrait_row_index", child.GetIndex());
-            child.Reparent(flow, keepGlobalTransform: false);
-        }
-        flow.Visible = true;
-        FitModeFlow(screen, capHeight, canvas);
-    }
-
-    private void FitModeFlow(Control screen, float capHeight, Vector2 canvas)
-    {
-        if (screen.GetNodeOrNull<HFlowContainer>(ModeFlowName) is not { Visible: true } flow) return;
-        int visible = flow.GetChildren().OfType<Control>().Count(c => c.Visible);
-        int rows = Math.Max(1, (visible + 1) / 2);
-        float width = 2f * ModeCardWidth + ModeGap;
-        float height = rows * ModeCardHeight + (rows - 1) * ModeGap;
-        float band = canvas.Y - capHeight - BackButtonBand - 40f;
-        float maxScale = Math.Min((canvas.X - 64f) / width, band / height);
-        float scale = Math.Min(1.32f, maxScale);
-        flow.AnchorLeft = flow.AnchorRight = 0.5f;
-        flow.AnchorTop = flow.AnchorBottom = 0f;
-        flow.OffsetLeft = -width / 2f;
-        flow.OffsetRight = width / 2f;
-        float top = capHeight + 20f + (band - height * scale) / 2f;
-        flow.OffsetTop = top;
-        flow.OffsetBottom = top + height;
-        flow.PivotOffset = new Vector2(width / 2f, 0f);
-        flow.Scale = new Vector2(scale, scale);
-
-        // Only the largest size is raised to 11 pt: the game fits each description to its fixed box between its smallest and
-        // largest size, so a longer one still shrinks to fit instead of running out of the card. The flow's scale is used
-        // rather than the drawn one, which a card's hover animation changes.
-        int readable = (int)MathF.Ceiling(ReadableFontUnits / scale);
-        foreach (Node node in flow.FindChildren("Description", "RichTextLabel", recursive: true, owned: false))
-        {
-            var description = (Control)node;
-            if (description.Get("MaxFontSize").VariantType != Variant.Type.Int) continue;
-            ulong id = description.GetInstanceId();
-            int gameMax = _descriptionMaxFonts.TryGetValue(id, out int kept) ? kept : description.Get("MaxFontSize").AsInt32();
-            int max = Math.Max(gameMax, readable);
-            if (description.Get("MaxFontSize").AsInt32() == max) continue;
-            _descriptionMaxFonts.TryAdd(id, gameMax);
-            description.Set("MaxFontSize", max);
-            if (description.IsInsideTree()) description.Call("AdjustFontSize");
-        }
-    }
-
-    private static void RestoreMultiplayerHost(Control screen)
-    {
-        if (screen.GetNodeOrNull<BoxContainer>("ButtonContainer") is not { } row) return;
-        if (screen.GetNodeOrNull<HFlowContainer>(ModeFlowName) is not { } flow) return;
-        foreach (Node child in flow.GetChildren().OrderBy(c => (int)c.GetMeta("portrait_row_index", 0)).ToList())
-        {
-            child.Reparent(row, keepGlobalTransform: false);
-            row.MoveChild(child, Math.Min((int)child.GetMeta("portrait_row_index", 0), row.GetChildCount() - 1));
-        }
-        flow.Visible = false;
     }
 
     private void LayoutCharacterSelect(Control screen, float capHeight, Vector2 canvas)
@@ -142,14 +50,7 @@ internal sealed class PortraitMenuLayout
         float artCentreY = capHeight + 640f;
         float shiftY = artCentreY - canvas.Y / 2f;
         foreach (string name in new[] { "StaticBg", "AnimatedBg" })
-        {
-            if (screen.GetNodeOrNull<Control>(name) is not { } art) continue;
-            PortraitControlSnapshot snap = Capture(art);
-            art.OffsetLeft = snap.InitialOffsetLeft + ArtShiftX;
-            art.OffsetRight = snap.InitialOffsetRight + ArtShiftX;
-            art.OffsetTop = snap.InitialOffsetTop + shiftY;
-            art.OffsetBottom = snap.InitialOffsetBottom + shiftY;
-        }
+            PortraitSubmenuLayout.ShiftCharacterArt(screen.GetNodeOrNull<Control>(name), shiftY);
 
         float charTopY = LayoutCharacterButtons(screen, canvas);
         float infoBottomFromEdge = ComputeInfoBottomFromEdge(screen, canvas, charTopY);
@@ -159,19 +60,28 @@ internal sealed class PortraitMenuLayout
         {
             Capture(info);
             PlaceInfoPanel(screen, info, infoBottomFromEdge);
+            info.PivotOffset = new Vector2(info.Size.X * 0.5f, info.Size.Y);
+            info.Scale = Vector2.One * 1.4f;
+            // The relic title shrinks to fit the height of this margin container.
+            if (info.GetNodeOrNull<Control>("VBoxContainer/Relic/Name") is { } name)
+            {
+                Capture(name);
+                name.OffsetBottom = 68f;
+            }
         }
 
-        // Blitz's title, its "under construction" tag and its info button sit along the top edge, under the notch.
-        foreach (string name in new[] { "ActLabel", "ActDropdown", "RemotePlayerContainer", "BlitzPlaceholder", "UnderConstruction", "BlitzInfoButton" })
+        foreach (string name in new[] { "ActLabel", "ActDropdown", "RemotePlayerContainer" })
         {
             if (screen.GetNodeOrNull<Control>(name) is not { } top) continue;
             PortraitControlSnapshot snap = Capture(top);
             top.OffsetTop = snap.InitialOffsetTop + capHeight;
             top.OffsetBottom = snap.InitialOffsetBottom + capHeight;
         }
+        if (screen.GetType().FullName == BlitzTypeName)
+            LayoutBlitz(screen, new Rect2(0f, capHeight, canvas.X, canvas.Y - capHeight), c => Capture(c));
     }
 
-    private const float ArtShiftX = -240f;
+    internal const float ArtShiftX = -240f;
 
     private float LayoutCharacterButtons(Control screen, Vector2 canvas)
     {
@@ -210,6 +120,7 @@ internal sealed class PortraitMenuLayout
             }
         }
 
+        PortraitSubmenuLayout.GrowCharacterTargets(screen);
         if (screen.GetNodeOrNull<Control>("%AscensionPanel") is { } asc)
         {
             Capture(asc);
@@ -300,16 +211,6 @@ internal sealed class PortraitMenuLayout
 
     public void RestoreLandscape()
     {
-        foreach (ulong id in _multiplayerHost)
-            if (GodotObject.InstanceFromId(id) is Control screen && GodotObject.IsInstanceValid(screen))
-                RestoreMultiplayerHost(screen);
-        foreach ((ulong id, int max) in _descriptionMaxFonts)
-        {
-            if (GodotObject.InstanceFromId(id) is not Control description || !GodotObject.IsInstanceValid(description)) continue;
-            description.Set("MaxFontSize", max);
-            if (description.IsInsideTree()) description.Call("AdjustFontSize");
-        }
-        _descriptionMaxFonts.Clear();
         foreach (ulong id in _characterSelect)
             if (GodotObject.InstanceFromId(id) is Control screen && GodotObject.IsInstanceValid(screen))
                 StopInfoSlide(screen);
@@ -321,9 +222,7 @@ internal sealed class PortraitMenuLayout
     public void PruneDead()
     {
         foreach (ulong id in _snapshots.Keys.Where(k => !GodotObject.IsInstanceIdValid(k)).ToList()) _snapshots.Remove(id);
-        _multiplayerHost.RemoveWhere(id => !GodotObject.IsInstanceIdValid(id));
         _characterSelect.RemoveWhere(id => !GodotObject.IsInstanceIdValid(id));
-        foreach (ulong id in _descriptionMaxFonts.Keys.Where(k => !GodotObject.IsInstanceIdValid(k)).ToList()) _descriptionMaxFonts.Remove(id);
     }
 
     private PortraitControlSnapshot Capture(Control control)

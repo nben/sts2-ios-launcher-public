@@ -206,15 +206,9 @@ public static class LauncherTheme
     /// <summary>Device noun for UI prose: "iPad" on iPad form factors, "iPhone" otherwise.</summary>
     public static string DeviceNoun()
     {
-        string model = OS.GetModelName() ?? "";
-        if (model.Contains("iPad", StringComparison.OrdinalIgnoreCase)) return "iPad";
-        Vector2I screen = DisplayServer.ScreenGetSize();
-        if (screen.X > 0 && screen.Y > 0)
-        {
-            float ratio = Math.Max(screen.X, screen.Y) / (float)Math.Min(screen.X, screen.Y);
-            if (ratio < 1.55f) return "iPad";
-        }
-        return "iPhone";
+        string model = OS.GetEnvironment("SIMULATOR_MODEL_IDENTIFIER");
+        if (model.Length == 0) model = OS.GetModelName();
+        return model.Contains("iPad", StringComparison.OrdinalIgnoreCase) ? "iPad" : "iPhone";
     }
 
     /// <summary>The theme every launcher control inherits from its root.</summary>

@@ -17,7 +17,17 @@ public readonly record struct PortraitRewardLayout(
 public readonly record struct PortraitShopLayout(
     float Scale,
     float RequiredRugHeight,
-    float ContentVisualBottom);
+    float ContentVisualBottom,
+    float DetailHeight,
+    int Columns,
+    float Pitch,
+    float FirstRowY,
+    float SecondRowY,
+    float SmallItemY,
+    float ColorlessY)
+{
+    public float CardX(int index) => (index % Columns - (Columns - 1) * 0.5f) * Pitch;
+}
 
 public readonly record struct PortraitGridFooterLayout(
     float ViewUpgradesBottomMargin,
@@ -160,6 +170,12 @@ public static class PortraitBetweenMath
 
         float blockHeight = rows * cardHeight * cardScale + (rows - 1) * gapY;
         float blockTop = bannerBottom + topGap;
+        // When a generated card cannot fit below all four offers, leave a column between them for the preview.
+        if (count == 4 && altsTop - blockTop - blockHeight < 390f)
+        {
+            float selectedWidth = (cardWidth + 24f) * 1.25f * cardScale;
+            gapX = Math.Clamp(canvasWidth - cardWidth * cardScale - selectedWidth - 48f, gapX, 540f);
+        }
         float maxBlockTop = Math.Max(blockTop, altsTop - bottomGap - blockHeight);
         if (rows == 1)
         {
@@ -177,28 +193,36 @@ public static class PortraitBetweenMath
     public static float RewardAlternativesTop(float canvasHeight, float safeBottom, float height) =>
         canvasHeight - PhoneActionPlacement.BottomSafeLimit(canvasHeight, safeBottom, extraMargin: 36f, minFloor: 144f) - height;
 
-    /// <summary>
-    /// Scales the portrait shop's rows to fill the screen: the rows, prices included, run from <paramref name="visualTop"/> to
-    /// just above <paramref name="safeBottom"/> unless the screen's width stops them first, and the rug under them reaches
-    /// the bottom of the canvas. <paramref name="rowWidth"/>, <paramref name="contentTop"/> and <paramref name="contentHeight"/> are in
-    /// the panel's own units, the rest in canvas units.
-    /// </summary>
+    public const float ShopDockHeight = 290f;
+
+    /// <summary>Row centres are relative to the panel's middle and top. The rug continues below the last price to the canvas edge.</summary>
     public static PortraitShopLayout ComputePortraitShopLayout(
         float canvasWidth,
         float canvasHeight,
         float visualTop,
         float safeBottom,
         float sideMargin,
-        float rowWidth,
-        float contentTop,
-        float contentHeight,
-        float safeBottomMargin = 16f)
+        float contentTop)
     {
-        float byWidth = (canvasWidth - 2f * sideMargin) / Math.Max(1f, rowWidth);
-        float byHeight = (safeBottom - safeBottomMargin - visualTop) / Math.Max(1f, contentHeight);
+        // A card is 300 by 422, with its price 278 below its centre. The game's selection tween grows it from 0.65 to 0.8.
+        int columns = canvasHeight <= SafeAreaCanvas.MinPortraitHeight + 1f ? 4 : 3;
+        const float pitch = 240f;
+        float rowWidth = columns * pitch + 16f;
+        float first = contentTop + 180f;
+        float second = first + 378f;
+        float small = second + 300f;
+        float colorless = columns == 4 ? second : small + 276f;
+        float contentHeight = Math.Max(small + 96f, colorless + 278f * 0.8f) - contentTop;
+        float detailHeight = MathF.Floor(Math.Clamp(safeBottom - visualTop - contentHeight * 0.95f - 40f, ShopDockHeight, 400f));
+        float margin = detailHeight + 40f;
+        float byWidth = (canvasWidth - 2f * sideMargin) / rowWidth;
+        float byHeight = (safeBottom - margin - visualTop) / contentHeight;
         float scale = Math.Max(0.5f, Math.Min(byWidth, byHeight));
+        // At exactly 1 the pivot cannot move the open panel below the relic strip.
+        if (Math.Abs(1f - scale) < 0.001f) scale = 0.999f;
         float rugHeight = contentTop + Math.Max(contentHeight, (canvasHeight - visualTop) / scale);
-        return new PortraitShopLayout(scale, rugHeight, visualTop + contentHeight * scale);
+        return new PortraitShopLayout(scale, rugHeight, visualTop + contentHeight * scale, detailHeight,
+            columns, pitch, first, second, small, colorless);
     }
 
     /// <summary>

@@ -95,10 +95,10 @@ public sealed partial class GameEntry : Node, IGameEntry
     }
 
     /// <summary>
-    /// Hands the game's mod loader the woven code mods listed beside the game, which the assembly hook finds in the same
-    /// folder, and their manifests in the app's mods folder; publishes the imported mods that are on there (a mod without code as
-    /// its manifest and pack only), lets those with an assembly patch the game with Harmony, and gives each its approved relay.
-    /// The loader runs during the game's own startup, after this.
+    /// Readies mods for the game's mod loader, which runs during the game's own startup, after this. The built-in code mods, woven
+    /// into the game at preparation and listed in its catalog, get their manifests in the app's mods folder, and the assembly hook
+    /// finds their assemblies beside the game. The imported mods that are turned on are published to the mods folder (a mod without
+    /// code as its manifest and pack only), those with an assembly may patch the game with Harmony, and each gets its approved relay.
     /// </summary>
     private static void PrepareMods()
     {

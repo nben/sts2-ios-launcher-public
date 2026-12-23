@@ -24,14 +24,14 @@ public static class LauncherOrientation
     }
 
     /// <summary>Enters the game's chosen orientation (landscape unless Portrait Mode + Set Portrait as Default are enabled).</summary>
-    public static Task UseGameAsync(Window window, bool portrait, ScreenFit screenFit = ScreenFit.SafeArea)
+    public static Task UseGameAsync(Window window, bool portrait, ScreenFit screenFit)
     {
         SafeAreaCanvas.SetScreenFit(screenFit);
         return portrait ? UseGamePortraitAsync(window) : UseLandscapeAsync(window, screenFit);
     }
 
     /// <summary>Turns to landscape and waits until iOS has turned the window, then applies the landscape canvas layout.</summary>
-    public static async Task UseLandscapeAsync(Window window, ScreenFit screenFit = ScreenFit.SafeArea)
+    public static async Task UseLandscapeAsync(Window window, ScreenFit screenFit)
     {
         SafeAreaCanvas.SetPortrait(false);
         SafeAreaCanvas.SetScreenFit(screenFit);

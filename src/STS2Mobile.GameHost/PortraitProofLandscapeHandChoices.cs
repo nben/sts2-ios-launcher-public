@@ -147,33 +147,63 @@ internal static partial class PortraitProof
         DismissFtues(tree, Sts2);
         await WaitFramesAsync(tree, 40);
 
+        Rect2[]? landscapeTargets = null;
+        Rect2[]? landscapeArtwork = null;
+        static float ButtonDrift(Rect2[] initial, Rect2[] current)
+        {
+            if (current.Length != initial.Length) return float.PositiveInfinity;
+            float drift = 0f;
+            for (int i = 0; i < current.Length; i++)
+            {
+                drift = Math.Max(drift, current[i].Position.DistanceTo(initial[i].Position));
+                drift = Math.Max(drift, current[i].End.DistanceTo(initial[i].End));
+            }
+            return drift;
+        }
+
         async Task TakeReward(string name, bool? rotateToPortrait)
         {
             Control offer = await OpenCardRewardAsync(tree, rewards) ?? throw new InvalidOperationException("No pending card reward.");
             List<Control> cards = RewardCards(offer);
             int deckBefore = DeckCards(player).Count;
+            if (FindScreen(tree, "NPowerCardFtue") != null)
+            {
+                await AuditStepAsync(tree, name + "-power-help", null);
+                await TapFtueConfirmAsync(tree);
+                if (FindScreen(tree, "NPowerCardFtue") != null || !offer.IsVisibleInTree() || DeckCards(player).Count != deckBefore)
+                    throw new InvalidOperationException("The Power tutorial did not return to the pending reward.");
+            }
             await TapAsync(tree, CentreOf(cards[0]));
             await WaitFramesAsync(tree, 30);
-            async Task CheckPending(string step, bool checkLandscapeRow = false)
+            async Task CheckPending(string step)
             {
                 Control? current = FindScreen(tree, "NCardRewardSelectionScreen");
                 bool pending = current == offer && PhoneCardRewardChoice.SelectedIndex(offer) == 0 &&
                     cards.SequenceEqual(RewardCards(offer)) && ChooseButton(offer) is { } choose &&
                     choose.IsVisibleInTree() && Prop(choose, "IsEnabled") is true && DeckCards(player).Count == deckBefore;
                 string geometry = "";
-                if (pending && checkLandscapeRow)
+                if (pending && !SafeAreaCanvas.IsPortrait)
                 {
                     Control row = offer.GetNode<Control>("UI/CardRow");
                     Control outline = cards[0].GetNode<Control>("PhoneSelectedOutline");
                     Rect2 border = CanvasRectOf(outline);
                     bool leftmost = cards.Count > 1 && cards.Skip(1).All(c => CentreOf(c).X > border.GetCenter().X);
                     float nativeWidth = outline.Size.X * cards[0].Scale.X * row.GetGlobalTransformWithCanvas().X.Length() / row.Scale.X;
-                    bool enlarged = border.Size.X > nativeWidth + 1;
                     var buttons = offer.GetNode<Control>("UI/RewardAlternatives").GetChildren().OfType<Control>()
-                        .Where(c => c.GetType().Name == "NCardRewardAlternativeButton" && c.IsVisibleInTree()).ToList();
-                    bool clear = buttons.Count >= 2 && buttons.All(b => CanvasRectOf(b).Position.Y > border.End.Y);
-                    geometry = $" leftmost={leftmost} width={border.Size.X:F1}/{nativeWidth:F1} buttons-clear={clear}";
-                    pending = leftmost && enlarged && clear;
+                        .Where(c => c.GetType().Name == "NCardRewardAlternativeButton" && c.IsVisibleInTree())
+                        .ToArray();
+                    Rect2[] targets = buttons.Select(TouchRectOf).ToArray();
+                    Rect2[] artwork = buttons.Select(CanvasRectOf).ToArray();
+                    var safe = LandscapeSafeArea.Measure(tree.Root);
+                    bool sizeOk = safe.IsDesktopSized ? Math.Abs(border.Size.X - nativeWidth) <= 1f : border.Size.X > nativeWidth + 1f;
+                    float top = targets.Select(b => b.Position.Y).DefaultIfEmpty().Min();
+                    landscapeTargets ??= targets;
+                    landscapeArtwork ??= artwork;
+                    float drift = Math.Max(ButtonDrift(landscapeTargets, targets), ButtonDrift(landscapeArtwork, artwork));
+                    bool clear = targets.Length >= 2 && targets.All(b => InsideSafe(b, safe)) &&
+                        top >= border.End.Y + 6f && drift <= 0.1f;
+                    geometry = $" leftmost={leftmost} width={border.Size.X:F1}/{nativeWidth:F1} buttons-clear={clear} drift={drift} top={top:F1} border={border.End.Y:F1}";
+                    pending = leftmost && sizeOk && clear;
                 }
                 await TouchStepAsync(tree, step, $"pending={pending}{geometry} {DescribeCardScreen(current, player)}", results);
                 if (!pending) throw new InvalidOperationException($"Reward selection or geometry changed at {step}.");
@@ -184,7 +214,16 @@ internal static partial class PortraitProof
                 await TogglePortraitMidRunAsync(tree, Sts2, portrait);
                 await WaitFramesAsync(tree, 60);
                 if (SafeAreaCanvas.IsPortrait != portrait) throw new InvalidOperationException("The game orientation did not change.");
-                await CheckPending(name + "-rotated", checkLandscapeRow: !portrait);
+                await CheckPending(name + "-rotated");
+                if (!portrait)
+                {
+                    await TapAsync(tree, CentreOf(cards[0]));
+                    await WaitFramesAsync(tree, 35);
+                    await CheckPending(name + "-preview");
+                    if (!Descendants(game).OfType<Control>().Any(c => c.GetType().Name == "NHoverTipSet" &&
+                            c.IsVisibleInTree() && Equals(Field(c, "_owner"), cards[0])))
+                        throw new InvalidOperationException("The selected Uppercut's keyword descriptions did not reopen.");
+                }
             }
             await TapAsync(tree, CentreOf(ChooseButton(offer)!));
             await WaitFramesAsync(tree, 70);
@@ -208,12 +247,14 @@ internal static partial class PortraitProof
     {
         ClearNextStepFile();
         await EnsurePortraitAsync(tree, game);
-        // Five potion slots: the fullest the top bar's row gets, so the boss icons are measured with the least room.
-        object player = await StartProofRunAsync(tree, game, characterIndex: 0, fivePotions: true, thirtyRelics: false, pageTwo: false, addThreePotions: false, closeRelicHover: true);
+        object player = await StartProofRunAsync(tree, game, 0, false, false, false, addThreePotions: true, closeRelicHover: true);
+        Call(player, "AddToMaxPotionCount", 5 - (int)Prop(player, "MaxPotionCount")!);
         await WaitFramesAsync(tree, 120);
         DismissFtues(tree, Sts2);
         var results = new List<string>();
         var map = (Control)StaticProp(GameType(ScreensNs + "Map.NMapScreen"), "Instance")!;
+        if (!map.IsVisibleInTree()) Call(map, "Open", false);
+        await WaitFramesAsync(tree, 60);
         await ScrollMapToTopAsync(tree, map);
         await TouchStepAsync(tree, "map-act1-top", DescribeMapTop(tree, map), results);
         await RunConsoleCmdAsync(Sts2, "ActConsoleCmd", player, ["3"]);
@@ -228,11 +269,36 @@ internal static partial class PortraitProof
         await RunConsoleCmdAsync(Sts2, "RoomConsoleCmd", player, ["Shop"]);
         await WaitFramesAsync(tree, 240);
         await TouchStepAsync(tree, "map-act3-room", DescribeMapTop(tree, map), results);
+        await CheckBossPair("map-act3-bosses");
         await TogglePortraitMidRunAsync(tree, Sts2, portrait: false);
         if (!map.IsVisibleInTree()) Call(map, "Open", false);
         await WaitFramesAsync(tree, 120);
         await TouchStepAsync(tree, "map-act3-landscape", DescribeMapTop(tree, map), results);
-        GD.Print("Map acts results: " + string.Join("; ", results));
+        if (!map.IsVisibleInTree()) throw new InvalidOperationException("Landscape map did not open.");
+        var pill = map.GetNodeOrNull<Button>("LandscapeLegendPill") ?? throw new InvalidOperationException("Legend button missing.");
+        var belt = FindScreen(tree, "NTopBar")!.GetNode<Control>("%PotionContainer");
+        await TapAsync(tree, CentreOf(pill));
+        await WaitFramesAsync(tree, 35);
+        var legend = map.GetNode<Control>("%MapLegend");
+        bool opened = legend.IsVisibleInTree() && !CanvasRectOf(pill).Intersects(CanvasRectOf(belt)) &&
+            !CanvasRectOf(legend).Intersects(CanvasRectOf(belt)) && !CanvasRectOf(legend).Intersects(CanvasRectOf(pill));
+        await TouchStepAsync(tree, "map-act3-legend", $"pass={opened} button={CanvasRect(pill)} belt={CanvasRect(belt)} drawer={CanvasRect(legend)}", results);
+        if (!opened) throw new InvalidOperationException("Legend obscured or closed.");
+        await TapAsync(tree, CentreOf(pill));
+        await WaitFramesAsync(tree, 30);
+        await CheckBossPair("map-act3-bosses-landscape");
+
+        async Task CheckBossPair(string step)
+        {
+            var boss = FindScreen(tree, "NTopBar")!.GetNode<Control>("%BossIcon");
+            object act = Prop(Prop(player, "RunState")!, "Act")!;
+            string NameOf(string field) => (string)Call(Prop(Prop(act, field)!, "Title")!, "GetFormattedText")!;
+            var (_, text) = await TapBarTipAsync(tree, game, boss, boss);
+            bool both = text.Contains(NameOf("BossEncounter"), StringComparison.OrdinalIgnoreCase) &&
+                text.Contains(NameOf("SecondBossEncounter"), StringComparison.OrdinalIgnoreCase);
+            await TouchStepAsync(tree, step, $"pass={both} length={text.Length} {DescribeMapTop(tree, map)}", results);
+            if (!both) throw new InvalidOperationException("Expected both boss names.");
+        }
     }
 
     /// <summary>Asks for more scroll than any limit allows and lets the game's and the portrait layout's limits settle it.</summary>
@@ -266,7 +332,7 @@ internal static partial class PortraitProof
         {
             Control? icon = topBar.GetNodeOrNull<Control>("%BossIcon");
             Control? first = icon?.GetNodeOrNull<Control>("Icon");
-            Control? second = first?.GetChildren().OfType<Control>().FirstOrDefault(c => c.Name.ToString() != "Outline");
+            Control? second = first?.GetChildren().OfType<Control>().FirstOrDefault(c => c.Name.ToString() != "Outline" && !PhoneHitArea.IsPadNode(c));
             Control? mapButton = topBar.GetNodeOrNull<Control>("%Map");
             Control? leftBox = topBar.GetNodeOrNull<Control>("LeftAlignedStuff");
             string Shown(Control? c) => c == null ? "none" : $"{(c.IsVisibleInTree() ? "" : "hidden ")}{CanvasRect(c)}";

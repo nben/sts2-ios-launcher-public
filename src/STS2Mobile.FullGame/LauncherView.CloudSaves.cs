@@ -20,7 +20,7 @@ public sealed partial class LauncherView
     public event Action? CloudSendRequested;
     public event Action<SaveSetKind>? CloudSaveSetChanged;
 
-    private Control[] CreateCloudControls(VBoxContainer page, VBoxContainer actions)
+    private Control[] CreateCloudControls(VBoxContainer page)
     {
         _cloudSection = new VBoxContainer { Visible = false, SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         _cloudSection.AddThemeConstantOverride("separation", 28);
@@ -41,20 +41,16 @@ public sealed partial class LauncherView
         return [_cloudSection, _cloudTable];
     }
 
-    public void ShowCloudSaves() => ShowCloudSaves(
-        new LocalSaveSummary(new SaveSetSummary(0, 0, 0, null), new SaveSetSummary(0, 0, 0, null), true, false),
-        modsEnabled: false,
-        selectedSet: SaveSetKind.Standard,
-        backupCount: 0);
+    public void ShowCloudSaves() => ShowCloudSaves(null, modsEnabled: false, SaveSetKind.Standard, backupCount: null);
 
-    public void ShowCloudSaves(LocalSaveSummary summary, bool modsEnabled, SaveSetKind selectedSet, int backupCount)
+    public void ShowCloudSaves(LocalSaveSummary? summary, bool modsEnabled, SaveSetKind selectedSet, int? backupCount)
     {
         _dynamicButtons.Clear();
         ClearChildren(_cloudSection);
 
         string device = LauncherTheme.DeviceNoun();
-        bool showModdedPicker = modsEnabled || summary.Modded.Files > 0;
-        var active = selectedSet == SaveSetKind.Modded ? summary.Modded : summary.Standard;
+        bool showModdedPicker = modsEnabled || summary?.Modded.Files > 0;
+        var active = selectedSet == SaveSetKind.Modded ? summary?.Modded : summary?.Standard;
 
         var localCard = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Pass };
         localCard.AddThemeStyleboxOverride("panel", LauncherTheme.CardBox(padX: 32, padY: 28));
@@ -63,7 +59,7 @@ public sealed partial class LauncherView
 
         var headerRow = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         headerRow.AddThemeConstantOverride("separation", 14);
-        var onDevice = LauncherTheme.Text($"On this {device}", LauncherTheme.BodyStrong, LauncherTheme.RowTitleSize, LauncherTheme.Ink);
+        var onDevice = LauncherTheme.Text($"Send from this {device}", LauncherTheme.BodyStrong, LauncherTheme.RowTitleSize, LauncherTheme.Ink);
         onDevice.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         headerRow.AddChild(onDevice);
         if (!showModdedPicker)
@@ -74,23 +70,39 @@ public sealed partial class LauncherView
 
         if (showModdedPicker)
         {
+            void SelectSet(bool isModded)
+            {
+                SaveSetKind set = isModded ? SaveSetKind.Modded : SaveSetKind.Standard;
+                if (set == selectedSet) return;
+                CloudSaveSetChanged?.Invoke(set);
+                SetNotice(null);
+                ShowCloudSaves(summary, modsEnabled, set, backupCount);
+            }
+
             var picker = LauncherControls.MakeSegmented("Standard saves", "Modded saves", selectedSet == SaveSetKind.Modded,
-                isModded => CloudSaveSetChanged?.Invoke(isModded ? SaveSetKind.Modded : SaveSetKind.Standard),
-                out var stdBtn, out var modBtn);
+                SelectSet, out var stdBtn, out var modBtn);
             localBox.AddChild(picker);
             _dynamicButtons.Add(stdBtn);
             _dynamicButtons.Add(modBtn);
         }
 
-        if (active.Files == 0)
+        if (summary is { ModdedIsNewer: true } && selectedSet == SaveSetKind.Standard)
         {
-            var empty = LauncherTheme.Text(
-                selectedSet == SaveSetKind.Modded
-                    ? $"No modded saves on this {device} yet."
-                    : $"No saves on this {device} yet. Use Get from Steam Cloud to download your PC progress.",
+            var latest = LauncherTheme.Text($"Modded saves are newer ({When(summary.Modded.LastChanged)}). Choose Modded saves to send that progress.",
+                LauncherTheme.BodyStrong, LauncherTheme.SmallSize, LauncherTheme.Ink);
+            latest.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            localBox.AddChild(latest);
+        }
+
+        if (active == null || active.Files == 0)
+        {
+            var message = LauncherTheme.Text(
+                active == null
+                    ? "Couldn't check local saves. Reopen Cloud saves to try again."
+                    : $"No {selectedSet} saves on this {device} yet.",
                 LauncherTheme.Body, LauncherTheme.SmallSize, LauncherTheme.InkSecondary);
-            empty.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            localBox.AddChild(empty);
+            message.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            localBox.AddChild(message);
         }
         else
         {
@@ -107,24 +119,19 @@ public sealed partial class LauncherView
         localCard.AddChild(localBox);
         _cloudSection.AddChild(localCard);
 
-        if (summary.ModdedIsNewer && selectedSet == SaveSetKind.Standard)
+        if (selectedSet == SaveSetKind.Modded)
         {
             _cloudSection.AddChild(LauncherControls.FooterNote(
-                $"Your latest play is in Modded saves ({When(summary.Modded.LastChanged)}). Standard saves were last changed {When(summary.Standard.LastChanged)}. Switch to Modded saves above if you want to upload modded progress."));
-        }
-        else if (selectedSet == SaveSetKind.Modded)
-        {
-            _cloudSection.AddChild(LauncherControls.FooterNote(
-                "Send will compare and upload your Modded profile saves (mod config files are excluded). Get always updates both Standard and Modded profiles."));
+                "Send uses your Modded profiles and leaves out mod settings."));
         }
 
-        string footer = "Nothing syncs on its own. Every Get or Send compares files first and backs up anything replaced."
+        string footer = "Nothing syncs on its own. Replaced saves are backed up first."
             + (CloudSaveSendFlow.DryRun ? "\n" + CloudSaveSendFlow.DryRunLine : "");
         var syncGroup = LauncherControls.Section("Steam Cloud sync", out var syncRows, footer);
         var getRow = LauncherControls.MakeGroupedRow(
             "Get from Steam Cloud",
             "Get from Steam Cloud",
-            "Download newer saves from PC or Steam Cloud",
+            "Updates both Standard and Modded profiles, even if Standard already matches",
             null, null,
             LauncherIconKind.CloudDownload, LauncherTheme.Accent, LauncherTheme.OnAccent,
             disclosure: true, destructive: false,
@@ -132,7 +139,7 @@ public sealed partial class LauncherView
         var sendRow = LauncherControls.MakeGroupedRow(
             CloudSendLabel,
             CloudSendLabel,
-            selectedSet == SaveSetKind.Modded ? "Upload Modded profile saves to Steam Cloud" : $"Upload saves on this {device} to Steam Cloud",
+            selectedSet == SaveSetKind.Modded ? "Uploads Modded profiles to the main save slots" : "Uploads Standard saves",
             null, null,
             LauncherIconKind.CloudUpload, LauncherTheme.Success, LauncherTheme.OnAccent,
             disclosure: true, destructive: false,
@@ -149,7 +156,7 @@ public sealed partial class LauncherView
             BackupsButtonLabel,
             "Save backups",
             "Back up, export, import, and restore local saves",
-            backupCount == 0 ? "None" : $"{backupCount} saved",
+            backupCount switch { null => "Unavailable", 0 => "None", _ => $"{backupCount} saved" },
             backupCount > 0 ? LauncherTheme.InkSecondary : LauncherTheme.InkTertiary,
             LauncherIconKind.Backup, LauncherTheme.NeutralWell, LauncherTheme.OnAccent,
             disclosure: true, destructive: false,
@@ -162,21 +169,23 @@ public sealed partial class LauncherView
         _lastDynamicRebuild = () => ShowCloudSaves(summary, modsEnabled, selectedSet, backupCount);
     }
 
-    public void ShowCloudChoice(CloudSaveComparison comparison, string question, string first, string second)
+    public void ShowCloudChoice(CloudSaveComparison comparison, string question, string first, string second,
+        SaveSetKind? sendFrom = null)
     {
         _dynamicButtons.Clear();
-        FillCloudTable(comparison);
+        FillCloudTable(comparison, sendFrom ?? SaveSetKind.Standard);
         _choiceFirst.Text = first;
         _choiceFirst.ThemeTypeVariation = LauncherTheme.PrimaryButton;
         _choiceSecond.Text = second;
-        Show(null, question, form: false, navTitle: "Confirm sync", visible: [_cloudTable, _choiceFirst, _choiceSecond, _back]);
-        _lastDynamicRebuild = () => ShowCloudChoice(comparison, question, first, second);
+        string title = sendFrom.HasValue ? "Send to Steam Cloud" : $"Download to {LauncherTheme.DeviceNoun()}";
+        Show(null, question, form: false, navTitle: title, visible: [_cloudTable, _choiceFirst, _choiceSecond, _back]);
+        _lastDynamicRebuild = () => ShowCloudChoice(comparison, question, first, second, sendFrom);
     }
 
-    private void FillCloudTable(CloudSaveComparison comparison)
+    private void FillCloudTable(CloudSaveComparison comparison, SaveSetKind localSet)
     {
         ClearChildren(_cloudTableRows);
-        string deviceTitle = "This " + LauncherTheme.DeviceNoun();
+        string deviceTitle = $"{localSet}\nThis {LauncherTheme.DeviceNoun()}";
 
         _cloudTableRows.AddChild(ComparisonRow("", deviceTitle, "Steam Cloud", isHeader: true, LauncherTheme.Ink, LauncherTheme.Ink));
         _cloudTableRows.AddChild(LauncherControls.InsetDivider(0));
@@ -214,7 +223,7 @@ public sealed partial class LauncherView
     {
         var pad = new MarginContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         pad.AddThemeConstantOverride("margin_top", isHeader ? 4 : 16);
-        pad.AddThemeConstantOverride("margin_bottom", isHeader ? 16 : 16);
+        pad.AddThemeConstantOverride("margin_bottom", 16);
 
         var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, MouseFilter = Control.MouseFilterEnum.Ignore };
         row.AddThemeConstantOverride("separation", 16);
@@ -225,14 +234,14 @@ public sealed partial class LauncherView
         lbl.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         row.AddChild(lbl);
 
-        var colA = LauncherTheme.Text(here, isHeader ? LauncherTheme.BodyStrong : LauncherTheme.Figures, isHeader ? LauncherTheme.SmallSize : LauncherTheme.CaptionSize, hereColor);
+        var colA = LauncherTheme.Text(here, isHeader ? LauncherTheme.BodyStrong : LauncherTheme.Figures, isHeader ? LauncherTheme.SmallSize : LauncherTheme.BodySize, hereColor);
         colA.HorizontalAlignment = HorizontalAlignment.Right;
         colA.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         colA.SizeFlagsStretchRatio = 1.0f;
         colA.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         row.AddChild(colA);
 
-        var colB = LauncherTheme.Text(cloud, isHeader ? LauncherTheme.BodyStrong : LauncherTheme.Figures, isHeader ? LauncherTheme.SmallSize : LauncherTheme.CaptionSize, cloudColor);
+        var colB = LauncherTheme.Text(cloud, isHeader ? LauncherTheme.BodyStrong : LauncherTheme.Figures, isHeader ? LauncherTheme.SmallSize : LauncherTheme.BodySize, cloudColor);
         colB.HorizontalAlignment = HorizontalAlignment.Right;
         colB.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         colB.SizeFlagsStretchRatio = 1.0f;

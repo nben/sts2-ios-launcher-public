@@ -39,7 +39,7 @@ internal static class SentryRemoval
             }
         foreach (var attribute in patch.Assembly.CustomAttributes.Where(a => a.AttributeType.Scope.Name.StartsWith("Sentry")).ToArray())
             patch.Assembly.CustomAttributes.Remove(attribute);
-        // No SDK ships for dormant signatures. Erase reporting-only classes, enum and ID metadata.
+        // The Sentry assemblies do not ship, so references to their types left in signatures point at System.Int32, Guid or Object.
         foreach (var reference in module.GetTypeReferences().Where(r => r.Scope.Name.StartsWith("Sentry")).ToArray())
         {
             var original = reference.Resolve() ?? throw new InvalidOperationException("Cannot resolve reporting type: " + reference.FullName);

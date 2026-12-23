@@ -19,6 +19,7 @@ internal static partial class PortraitProof
     {
         ClearNextStepFile();
         await EnsureLandscapeAsync(tree, game);
+        await EnsureSafeAreaAsync(tree, game);
         await OpenGraphicsSettingsAsync(tree, game);
         await WaitFramesAsync(tree, 45);
 
@@ -80,6 +81,8 @@ internal static partial class PortraitProof
 
         await StepPaginatorAsync(tree, "PhonePortraitMode", 0, expectPortrait: false);
         await WaitFramesAsync(tree, 45);
+        string restored = DescribeGraphicsExplanations(settings, requireMultiLine: false, out bool restoredOk);
+        await Check("graphics-restored-top", restoredOk, restored);
 
         GD.Print("Graphics settings landscape results: " + string.Join("; ", results));
         if (failures.Count > 0) throw new InvalidOperationException("Graphics settings landscape failed: " + string.Join(", ", failures));
@@ -87,6 +90,12 @@ internal static partial class PortraitProof
 
     private static bool IsSettingsSpacer(Control control) =>
         control.Name == "LandscapeScaleSpacer" || control.Name == PortraitLayout.SettingsSpacerName;
+
+    private static float ProofPointsPerUnit(Window root)
+    {
+        LandscapeSafeBounds screen = LandscapeSafeArea.Measure(root);
+        return screen.ShortEdgePoints / Math.Min(screen.CanvasWidth, screen.CanvasHeight);
+    }
 
     private static string DescribeGraphicsExplanations(Control settings, bool requireMultiLine, out bool ok)
     {
@@ -98,7 +107,7 @@ internal static partial class PortraitProof
             .Where(l => l.Name == "Subtitle" && l.IsVisibleInTree())
             .ToList();
 
-        float Points(float units) => units / LandscapeLayoutMath.UnitsPerPoint;
+        float pointsPerUnit = ProofPointsPerUnit(settings.GetTree().Root);
         float minPt = float.MaxValue;
         int maxLines = 0;
         bool wrapped = true;
@@ -108,7 +117,7 @@ internal static partial class PortraitProof
 
         foreach (Label sub in subtitles)
         {
-            float pt = Points(sub.GetThemeFontSize("font_size") * sub.GetGlobalTransformWithCanvas().Scale.Y);
+            float pt = sub.GetThemeFontSize("font_size") * sub.GetGlobalTransformWithCanvas().Scale.Y * pointsPerUnit;
             minPt = Math.Min(minPt, pt);
             if (sub.AutowrapMode == TextServer.AutowrapMode.Off) wrapped = false;
             int lines = sub.GetLineCount();
@@ -137,9 +146,16 @@ internal static partial class PortraitProof
             }
         }
 
+        Control fps = content.GetNode<Control>("MaxFps");
+        Rect2 clip = CanvasRectOf(settings.GetNode<Control>("ScrollContainer/Mask/Clipper")).Grow(2f);
+        bool fpsVisible = fps.GetNode<RichTextLabel>("Label") is { } caption && caption.IsVisibleInTree() &&
+            !string.IsNullOrWhiteSpace(caption.Text) && fps.GetNode<Label>("MaxFpsPaginator/LabelContainer/Mask/Label") is { } value &&
+            value.IsVisibleInTree() && !string.IsNullOrWhiteSpace(value.Text) && clip.Encloses(CanvasRectOf(fps));
+        bool desktopDropdown = content.GetParent().GetChildren().OfType<Control>()
+            .Any(c => c.GetType().Name.EndsWith("Dropdown", StringComparison.Ordinal) && c.IsVisibleInTree());
         bool lineCountOk = !requireMultiLine || maxLines >= 2;
-        ok = subtitles.Count >= 3 && minPt >= 11f && wrapped && lineCountOk && !clipped && !overlapsPaginator && !outsideRow && !rowsOverlap;
-        return $"subtitles={subtitles.Count} minPt={minPt:F1}pt maxLines={maxLines} wrapped={wrapped} clipped={clipped} paginatorOverlap={overlapsPaginator} outsideRow={outsideRow} rowsOverlap={rowsOverlap}";
+        ok = fpsVisible && !desktopDropdown && subtitles.Count >= 3 && minPt >= 11f && wrapped && lineCountOk && !clipped && !overlapsPaginator && !outsideRow && !rowsOverlap;
+        return $"fpsVisible={fpsVisible} desktopDropdown={desktopDropdown} subtitles={subtitles.Count} minPt={minPt:F1}pt maxLines={maxLines} wrapped={wrapped} clipped={clipped} paginatorOverlap={overlapsPaginator} outsideRow={outsideRow} rowsOverlap={rowsOverlap}";
     }
 
     private static string DescribeGraphicsLastRow(Window root, Control settings, bool portrait, out bool ok)
@@ -155,10 +171,9 @@ internal static partial class PortraitProof
             ? lastRect.End.Y <= root.GetVisibleRect().Size.Y - 40f
             : lastRect.End.Y <= LandscapeSafeArea.Measure(root).Bottom + 2f;
 
-        float Points(float units) => units / LandscapeLayoutMath.UnitsPerPoint;
         float labelPt = 0f;
         if (lastRow.GetNodeOrNull<RichTextLabel>("Label") is { } rtl)
-            labelPt = Points(rtl.GetThemeFontSize("normal_font_size") * rtl.GetGlobalTransformWithCanvas().Scale.Y);
+            labelPt = rtl.GetThemeFontSize("normal_font_size") * rtl.GetGlobalTransformWithCanvas().Scale.Y * ProofPointsPerUnit(root);
 
         ok = lastRow.Name == "ResetGraphics" && inClipper && aboveBottom && labelPt >= 11f;
         return $"last={lastRow.Name} inClipper={inClipper} aboveBottom={aboveBottom} label={labelPt:F1}pt lastRect={lastRect} clipper={clipperRect}";

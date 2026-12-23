@@ -221,7 +221,7 @@ static UIWindow *STS2KeyWindow(void) {
 	_bar.layer.cornerRadius = 9.0 * unit;
 	_bar.clipsToBounds = YES;
 
-	// Scrollable body pinned above the bottom button dock so 7-step ShowReopen never overlaps in landscape.
+	// The body scrolls above the button dock, so a long step list never runs under the button in landscape.
 	_scroll = [[UIScrollView alloc] init];
 	_scroll.alwaysBounceVertical = NO;
 	_scroll.showsVerticalScrollIndicator = YES;

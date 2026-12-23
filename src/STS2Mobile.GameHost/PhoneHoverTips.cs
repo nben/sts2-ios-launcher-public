@@ -8,8 +8,7 @@ using STS2Mobile.Platform;
 namespace STS2Mobile.GameHost;
 
 /// <summary>
-/// Keeps hover tips inside safe screen bounds and legible in portrait: it fits tips inside the narrow 1080-wide canvas
-/// at <see cref="PortraitTipScale"/> while keeping combat tips clear of visible enemy intents.
+/// Keeps hover tips inside the safe area and clear of the controls and combat information beneath them.
 /// </summary>
 internal sealed class PhoneHoverTips
 {
@@ -31,6 +30,8 @@ internal sealed class PhoneHoverTips
     public const float MinFitScale = 0.9f;
 
     private readonly Dictionary<ulong, ColumnState> _columns = new();
+    private readonly Dictionary<ulong, (bool HadOverride, int Size)[]> _combatFonts = new();
+    private readonly List<Rect2> _coveredEndTurn = new();
     private FieldInfo? _ownerField;
     private FieldInfo? _textField;
     private FieldInfo? _cardField;
@@ -57,6 +58,7 @@ internal sealed class PhoneHoverTips
     /// </summary>
     public void Release()
     {
+        LandscapeSafeArea.RestoreRichFontSizes(_combatFonts);
         foreach ((ulong id, ColumnState state) in _columns)
         {
             if (GodotObject.InstanceFromId(id) is not Control column || !GodotObject.IsInstanceValid(column)) continue;
@@ -65,9 +67,45 @@ internal sealed class PhoneHoverTips
             column.Scale = Vector2.One;
         }
         _columns.Clear();
+        _coveredEndTurn.Clear();
     }
 
-    /// <summary>Called each frame in portrait.</summary>
+    // Moving the emulated mouse on touch down can dismiss the tip before the button gets the press.
+    public bool CoversEndTurn(Vector2 point)
+    {
+        foreach (Rect2 overlap in _coveredEndTurn)
+            if (overlap.HasPoint(point)) return true;
+        return false;
+    }
+
+    // End Turn slides after tip placement. Use the bounds the player sees when the frame is drawn.
+    public void CaptureEndTurnOverlap()
+    {
+        _coveredEndTurn.Clear();
+        if (_failed || !_resolved || TipsContainer() is not { } container || container.GetChildCount() == 0 ||
+            ActiveCombatRoom() is not { } room) return;
+        Rect2 button = EndTurnBounds(CombatUi(room));
+        if (!button.HasArea()) return;
+        foreach (Node child in container.GetChildren())
+        {
+            if (child is not Control set || set.GetType().FullName != TipSetTypeName || !set.IsVisibleInTree()) continue;
+            Record(_textField!.GetValue(set) as Control);
+            Record(_cardField!.GetValue(set) as Control);
+        }
+
+        void Record(Control? column)
+        {
+            if (column == null || !GodotObject.IsInstanceValid(column) || !column.IsVisibleInTree()) return;
+            foreach (Node child in column.GetChildren())
+            {
+                if (child is not Control { Visible: true } tip) continue;
+                Rect2 overlap = button.Intersection(OwnerRect(tip));
+                if (overlap.HasArea()) _coveredEndTurn.Add(overlap);
+            }
+        }
+    }
+
+    /// <summary>Called each frame in both orientations.</summary>
     public void OnProcessFrame(SceneTree tree)
     {
         if (_failed || !SafeAreaCanvas.IsPortrait || !GodotObject.IsInstanceValid(tree.Root)) return;
@@ -76,17 +114,20 @@ internal sealed class PhoneHoverTips
             Node? container = TipsContainer();
             if (container == null || container.GetChildCount() == 0)
             {
+                if (_combatFonts.Count != 0) LandscapeSafeArea.RestoreRichFontSizes(_combatFonts);
                 if (_columns.Count > 0 && ++_frame % 120 == 0) _columns.Clear();
                 return;
             }
+            bool portrait = SafeAreaCanvas.IsPortrait;
             Rect2 canvas = tree.Root.GetVisibleRect();
-            List<UiRect> combatIntents = CollectCombatIntentRects();
+            LandscapeSafeBounds landscapeSafe = portrait ? default : LandscapeSafeArea.Measure(tree.Root);
+            List<UiRect> combatAvoid = CollectCombatAvoidRects(canvas, out UiRect? handGap);
             foreach (Node child in container.GetChildren())
             {
                 if (child is not Control set || set.GetType().FullName != TipSetTypeName || set.IsQueuedForDeletion()) continue;
                 try
                 {
-                    if (PhoneTouchScroll.UsingTouch && _ownerField?.GetValue(set) is Control owner && HiddenOnTouch(owner))
+                    if (PhoneTouchScroll.UsingTouch && _ownerField?.GetValue(set) is Control owner && HiddenOnTouch(owner, portrait))
                     {
                         if (set.HasMeta(TouchHidden)) continue;
                         if (!set.Visible) continue;
@@ -100,7 +141,11 @@ internal sealed class PhoneHoverTips
                         set.Show();
                     }
                     if (!set.Visible) continue;
-                    FitSet(set, canvas, PortraitTipScale, combatIntents);
+                    if (_ownerField?.GetValue(set) is Control anchor && GodotObject.IsInstanceValid(anchor) &&
+                        anchor.IsInsideTree() && FitRunInfo(set, anchor, canvas, landscapeSafe, portrait, combatAvoid))
+                        continue;
+                    if (portrait) FitSet(set, canvas, PortraitTipScale, combatAvoid, handGap);
+                    else FitSetLandscape(set, canvas, landscapeSafe, combatAvoid);
                 }
                 catch (Exception error)
                 {
@@ -147,45 +192,400 @@ internal sealed class PhoneHoverTips
         return _gameInstance!.GetValue(null) is Node game && GodotObject.IsInstanceValid(game) ? _containerProp!.GetValue(game) as Node : null;
     }
 
-    private List<UiRect> CollectCombatIntentRects()
+    private static bool IsLandscapeRewardOwner(Control? owner) =>
+        owner?.GetParent() is Control row && row.Name == "CardRow" &&
+        row.GetParent()?.GetParent() is Control screen &&
+        screen.GetType().FullName == PortraitBetweenLayout.CardRewardTypeName;
+
+    private Control? ActiveCombatRoom()
     {
-        var intents = new List<UiRect>();
         object? stack = _overlayStackInstance?.GetValue(null);
         if (stack != null && Convert.ToInt32(_overlayScreenCount?.GetValue(stack) ?? 0) > 0)
-            return intents;
+            return null;
         if (_mapScreenInstance?.GetValue(null) is Control map && GodotObject.IsInstanceValid(map) && map.IsVisibleInTree())
-            return intents;
-        if (_combatRoomInstance?.GetValue(null) is not Control room || !GodotObject.IsInstanceValid(room) || !room.IsVisibleInTree())
-            return intents;
+            return null;
+        return _combatRoomInstance?.GetValue(null) is Control room && GodotObject.IsInstanceValid(room) && room.IsVisibleInTree()
+            ? room : null;
+    }
+
+    private static Control? CombatUi(Control room) =>
+        room.GetNodeOrNull<Control>("%CombatUi") ?? room.GetNodeOrNull<Control>("CombatUi");
+
+    private static Rect2 EndTurnBounds(Control? ui)
+    {
+        Control? endTurn = ui?.GetNodeOrNull<Control>("%EndTurnButton") ?? ui?.GetNodeOrNull<Control>("EndTurnButton");
+        if (endTurn == null || !endTurn.IsVisibleInTree()) return default;
+        Rect2 button = OwnerRect(endTurn);
+        return PhoneHitArea.Of(endTurn) is { } pad ? button.Merge(OwnerRect(pad)) : button;
+    }
+
+    private List<UiRect> CollectCombatAvoidRects(Rect2 canvas, out UiRect? handGap)
+    {
+        handGap = null;
+        var avoid = new List<UiRect>();
+        if (ActiveCombatRoom() is not { } room) return avoid;
+        Control? ui = CombatUi(room);
+        Rect2 button = EndTurnBounds(ui);
+        if (button.HasArea()) avoid.Add(ToUiRect(button.Grow(Gap)));
         Control? scene = room.GetNodeOrNull<Control>("%CombatSceneContainer") ?? room.GetNodeOrNull<Control>("CombatSceneContainer");
         Control? enemies = scene?.GetNodeOrNull<Control>("%EnemyContainer") ?? scene?.GetNodeOrNull<Control>("EnemyContainer");
-        if (enemies == null || !enemies.IsVisibleInTree()) return intents;
-
+        Control? allies = scene?.GetNodeOrNull<Control>("%AllyContainer") ?? scene?.GetNodeOrNull<Control>("AllyContainer");
+        Control? energy = ui?.GetNodeOrNull<Control>("%EnergyCounterContainer") ?? ui?.GetNodeOrNull<Control>("EnergyCounterContainer");
+        Control? hand = ui?.GetNodeOrNull<Control>("%Hand") ?? ui?.GetNodeOrNull<Control>("Hand");
+        float handTop = float.PositiveInfinity;
+        float handBottom = 0f;
+        float energyRight = 0f;
+        Control? raised = PhoneTouchCards.RaisedHolder;
+        if ((hand?.GetNodeOrNull<Control>("%CardHolderContainer") ?? hand?.GetNodeOrNull<Control>("CardHolderContainer")) is { } held)
+        {
+            foreach (Node child in held.GetChildren())
+                if (child is Control card && card.GetType().Name == "NHandCardHolder")
+                {
+                    Rect2 hit = Protect(card.GetNodeOrNull<Control>("%Hitbox") ?? card);
+                    if (!hit.HasArea() || card == raised) continue;
+                    handTop = Math.Min(handTop, hit.Position.Y);
+                    handBottom = Math.Max(handBottom, hit.End.Y);
+                }
+        }
         var stackNodes = new Stack<Node>();
-        stackNodes.Push(enemies);
+        if (enemies != null) stackNodes.Push(enemies);
+        if (allies != null) stackNodes.Push(allies);
+        if (energy != null) stackNodes.Push(energy);
         while (stackNodes.Count > 0)
         {
             Node n = stackNodes.Pop();
-            if (n is Control c && c.IsVisibleInTree() && c.GetType().Name == "NIntent")
+            if (n is CanvasItem item && !item.IsVisibleInTree()) continue;
+            if (n is Control c)
             {
-                Rect2 r = OwnerRect(c).Grow(8f);
-                if (r.HasArea()) intents.Add(new UiRect(r.Position.X, r.Position.Y, r.Size.X, r.Size.Y));
-                continue;
+                switch (c.GetType().Name)
+                {
+                    case "NHealthBar":
+                        Protect(c.GetNodeOrNull<Control>("%HpBarContainer") ?? c);
+                        Protect(c.GetNodeOrNull<Control>("BlockContainer"));
+                        Protect(c.GetNodeOrNull<Control>("PortraitOrderBadge"));
+                        continue;
+                    case "NOrb":
+                        Protect(c.GetNodeOrNull<Control>("Bounds") ?? c);
+                        Protect(c.GetNodeOrNull<Control>("LabelContainer"));
+                        continue;
+                    case "NIntent":
+                    case "NPower":
+                        Protect(c);
+                        Protect(c.GetNodeOrNull<Control>("Value"));
+                        continue;
+                    case "NEnergyCounter":
+                        energyRight = Math.Max(energyRight, Protect(c).End.X);
+                        break;
+                    case "NStarCounter":
+                        energyRight = Math.Max(energyRight, Protect(c).End.X);
+                        Protect(c.GetNodeOrNull<Control>("%CountLabel"));
+                        continue;
+                }
             }
             foreach (Node child in n.GetChildren()) stackNodes.Push(child);
         }
-        return intents;
+        if (!float.IsFinite(handTop) && raised != null) handTop = button.End.Y + Gap;
+        if (button.HasArea() && float.IsFinite(handTop))
+        {
+            float left = Math.Max(energyRight, PortraitBands.MinTarget) + Gap;
+            float width = button.Position.X - left - Gap;
+            if (handTop > button.Position.Y)
+                handGap = new UiRect(left, button.Position.Y - Gap, width, handTop - button.Position.Y);
+            else if (SafeAreaCanvas.IsPortrait && PortraitCombatMath.UseBottomRow(canvas.Size.Y))
+            {
+                Control? piles = ui?.GetNodeOrNull<Control>("%CombatPileContainer") ?? ui?.GetNodeOrNull<Control>("CombatPileContainer");
+                Protect(piles?.GetNodeOrNull<Control>("%ExhaustPile") ?? piles?.GetNodeOrNull<Control>("ExhaustPile"));
+                handGap = new UiRect(left, handBottom + Gap, width, canvas.End.Y - handBottom - Gap);
+            }
+        }
+        return avoid;
+
+        Rect2 Protect(Control? part)
+        {
+            if (part == null || !part.IsVisibleInTree()) return default;
+            Rect2 rect = OwnerRect(part);
+            if (rect.HasArea()) avoid.Add(ToUiRect(rect.Grow(Gap)));
+            return rect;
+        }
     }
 
-    private void FitSet(Control set, Rect2 canvas, float scale, List<UiRect> combatIntents)
+    private bool FitRunInfo(Control set, Control owner, Rect2 canvas, LandscapeSafeBounds landscape, bool portrait, List<UiRect> avoid)
+    {
+        if (!BlitzMapLayout.TryGetBounds(owner, out Rect2 occupied))
+        {
+            if (owner.GetParent() is not Control strip || strip.Name != "Modifiers" ||
+                FindAncestorByName(strip, "NTopBar") == null) return false;
+            occupied = OwnerRect(owner);
+            foreach (Node child in strip.GetChildren())
+                if (child is Control { Visible: true } icon) occupied = occupied.Merge(OwnerRect(icon));
+        }
+
+        if (_textField!.GetValue(set) is not FlowContainer text || !text.Visible || text.GetChildCount() == 0) return false;
+        FitKeywordFlow(text);
+        UiRect safe = portrait ? SafePortraitRect(set, canvas) : new UiRect(landscape.Left, landscape.Top, landscape.Width, landscape.Height);
+        float relics = portrait
+            ? PortraitLayout.ComputeCapHeight(set.GetWindow()) + PortraitBands.RunContentTopForRelics(PortraitLayout.ActiveRelicBandHeight(set.GetWindow()))
+            : LandscapeLayoutMath.RelicBandBottom;
+        float top = Math.Max(occupied.End.Y, relics);
+        if (safe.Bottom <= top + 2f * Margin) return false;
+        safe = new UiRect(safe.X, top, safe.Width, safe.Bottom - top);
+        float scale = portrait ? PortraitTipScale : LandscapeLayoutMath.ScaleForPhone(1f, PortraitTipScale, landscape.PhoneScaleFactor);
+        Transform2D toCanvas = set.GetGlobalTransformWithCanvas();
+        UiRect item = ToUiRect(OwnerRect(owner));
+        var docks = TopDocks(safe, text.Size * scale, item.CenterX, avoid);
+        UiRect? placed = FitColumnPortrait(text, toCanvas, safe, item, scale, MinFitScale, avoid, docks);
+        if (_cardField!.GetValue(set) is Control cards && cards.Visible && cards.GetChildCount() > 0)
+        {
+            var blocked = new List<UiRect>(avoid);
+            if (placed is { } rect) blocked.Add(rect.Grow(Gap));
+            FitColumnPortrait(cards, toCanvas, safe, item, scale, MinFitScale, blocked, null);
+        }
+        return true;
+    }
+
+    private static List<UiRect> TopDocks(UiRect area, Vector2 size, float center, List<UiRect> avoid)
+    {
+        UiRect band = new(area.X, area.Y + Margin, area.Width, size.Y);
+        var docks = new List<UiRect> { band };
+        void Add(float x)
+        {
+            if (x >= band.X + Margin && x + size.X <= band.Right - Margin)
+                docks.Add(new UiRect(x, band.Y, size.X, size.Y));
+        }
+        Add(band.X + Margin);
+        Add(band.Right - Margin - size.X);
+        foreach (UiRect obstacle in avoid)
+        {
+            if (obstacle.Y >= band.Bottom || obstacle.Bottom <= band.Y) continue;
+            // Reapplying the column scale can round a touching edge into the obstacle.
+            Add(obstacle.X - size.X - 1f);
+            Add(obstacle.Right + 1f);
+        }
+        if (docks.Count > 2)
+            docks.Sort(1, docks.Count - 1, Comparer<UiRect>.Create((a, b) =>
+                Math.Abs(a.CenterX - center).CompareTo(Math.Abs(b.CenterX - center))));
+        return docks;
+    }
+
+    private static bool IsCombatOwner(Control owner) =>
+        owner.GetType().Name == "NStarCounter" || FindAncestorByName(owner, "NCreature") != null || FindAncestorByName(owner, "NOrb") != null;
+
+    private static Control? OpenEpoch(Control owner) =>
+        owner.GetType().Name == "NEpochSlot" &&
+        FindAncestorByName(owner, "NTimelineScreen")?.GetNodeOrNull<Control>("EpochInspectScreen") is { } detail &&
+        detail.IsVisibleInTree() ? detail : null;
+
+    private void FitSetLandscape(Control set, Rect2 canvas, LandscapeSafeBounds safe, List<UiRect> combatAvoid)
+    {
+        var ownerControl = _ownerField?.GetValue(set) as Control;
+        if (IsLandscapeRewardOwner(ownerControl)) return;
+
+        Rect2? ownerRect = ownerControl != null && GodotObject.IsInstanceValid(ownerControl) && ownerControl.IsInsideTree()
+            ? ExpandedOwnerRect(ownerControl, canvas)
+            : null;
+        UiRect? ownerUi = ownerRect is { } or ? new UiRect(or.Position.X, or.Position.Y, or.Size.X, or.Size.Y) : null;
+        Transform2D toCanvas = set.GetGlobalTransformWithCanvas();
+
+        float tipScale = safe.IsDesktopSized
+            ? 1.0f
+            : LandscapeLayoutMath.ScaleForPhone(1.0f, LandscapeLayoutMath.LandscapeTipScale, safe.PhoneScaleFactor);
+
+        var avoid = new List<UiRect>(combatAvoid.Count + 6);
+        avoid.AddRange(combatAvoid);
+        if (!safe.IsDesktopSized && _mapScreenInstance?.GetValue(null) is Control map &&
+            GodotObject.IsInstanceValid(map) && map.IsVisibleInTree())
+        {
+            if (map.GetNodeOrNull<Button>("LandscapeLegendPill") is { } pill && pill.IsVisibleInTree())
+                avoid.Add(ToUiRect(OwnerRect(pill).Grow(Gap)));
+            if (map.GetNodeOrNull<Control>("%MapLegend") is { } legend && legend.IsVisibleInTree())
+            {
+                Rect2 panel = OwnerRect(legend).Grow(Gap);
+                avoid.Add(ToUiRect(panel));
+                if (ownerControl != null && GodotObject.IsInstanceValid(ownerControl) &&
+                    (ownerControl == legend || legend.IsAncestorOf(ownerControl)) && panel.Position.X > safe.Left + 240f)
+                    safe = safe with { Right = Math.Min(safe.Right, panel.Position.X) };
+            }
+        }
+        Control? shopDockInventory = null;
+        Control? shopBuy = null;
+        bool hasShopCardDetail = false;
+        if (ownerControl != null && GodotObject.IsInstanceValid(ownerControl) &&
+            FindShopInventory(ownerControl) is { } inventory)
+        {
+            if (ShowCardDetails(set, ownerControl)) return;
+            if (safe.IsDesktopSized && ownerControl == PhoneChoiceConfirm.SelectedSlot() &&
+                PhoneChoiceConfirm.ShopDockSpace() is { } dock && FitDockedTips(set, dock, tipScale)) return;
+            shopDockInventory = inventory;
+            if (inventory.GetNodeOrNull<Control>("PhoneShopCardDetail") is { } detail && detail.IsVisibleInTree())
+            {
+                hasShopCardDetail = true;
+                avoid.Add(ToUiRect(detail.GetGlobalRect().Grow(8f)));
+            }
+            if (PhoneChoiceConfirm.ShopBuyButton() is { } buy && buy.IsVisibleInTree())
+            {
+                shopBuy = buy;
+                avoid.Add(ToUiRect(buy.GetGlobalRect().Grow(8f)));
+            }
+            if (inventory.GetNodeOrNull<Control>("%BackButton") is { } backBtn &&
+                GodotObject.IsInstanceValid(backBtn) && backBtn.IsVisibleInTree())
+                avoid.Add(ToUiRect(backBtn.GetGlobalRect().Grow(8f)));
+        }
+        if (ownerControl != null && GodotObject.IsInstanceValid(ownerControl) &&
+            FindAncestorByName(ownerControl, "NChooseACardSelectionScreen") is { } chooseScreen)
+        {
+            foreach (string path in new[] { "Banner", "SkipButton", PhoneChooseButton.Name, "%PeekButton" })
+                if (chooseScreen.GetNodeOrNull<Control>(path) is { } part && part.IsVisibleInTree())
+                    avoid.Add(ToUiRect(part.GetGlobalRect().Grow(8f)));
+        }
+        if (ownerControl?.GetType().Name == "NInspectCardScreen" && ownerRect is { } inspected)
+        {
+            if (ownerControl.GetNodeOrNull<Control>("%Upgrade") is { } tickbox && tickbox.IsVisibleInTree())
+            {
+                Rect2 tickRect = OwnerRect(tickbox).Grow(8f);
+                avoid.Add(ToUiRect(tickRect));
+                inspected = inspected.Merge(tickRect);
+            }
+            avoid.Add(ToUiRect(inspected));
+        }
+
+        UiRect? placedText = null;
+        if (_textField!.GetValue(set) is Control text && GodotObject.IsInstanceValid(text))
+        {
+            if (text is FlowContainer flow) FitKeywordFlow(flow);
+            if (ownerRect != null && OpenEpoch(ownerControl!) is { } epoch &&
+                epoch.GetNodeOrNull<Control>("NextChapterButton") is { } next &&
+                epoch.GetNodeOrNull<Control>("Mask") is { } image)
+            {
+                Rect2 art = OwnerRect(image);
+                float left = OwnerRect(next).End.X + Gap;
+                float width = safe.Right - Margin - left;
+                float readable = safe.ReadableFontUnits / 22f;
+                // The game flips the column when its unscaled width reaches the right edge.
+                if (safe.IsDesktopSized && epoch.GetNodeOrNull<Control>("PrevChapterButton") is { } previous)
+                {
+                    left = safe.Left + Margin;
+                    width = OwnerRect(previous).Position.X - Gap - left;
+                }
+                if (width >= text.Size.X * Math.Min(1f, readable) && art.Size.Y >= text.Size.Y)
+                    placedText = DockColumn(text, toCanvas, left, art.Position.Y, width, art.Size.Y, Math.Max(1f, readable));
+            }
+            else if (shopDockInventory != null && !safe.IsDesktopSized && !hasShopCardDetail && shopBuy != null)
+            {
+                float colW = Math.Max(180f, LandscapeLayoutMath.ShopDetailColumnWidth(safe) - 36f);
+                float colTop = Math.Max(safe.Top + 12f, LandscapeLayoutMath.RelicBandBottom + 12f);
+                float colBottom = shopBuy.GetGlobalRect().Position.Y - 12f;
+                if (colBottom - colTop >= 120f && text.Size.X >= 2f && text.Size.Y >= 2f)
+                {
+                    float shopScale = Math.Max(tipScale, safe.ReadableFontUnits / 22f);
+                    placedText = DockColumn(text, toCanvas, safe.Left + 16f, colTop, colW, colBottom - colTop, shopScale);
+                }
+            }
+            if (placedText == null)
+            {
+                bool combat = !safe.IsDesktopSized && ownerUi != null && combatAvoid.Count > 0 && IsCombatOwner(ownerControl!);
+                if (combat) safe = safe with { Top = Math.Max(safe.Top, LandscapeLayoutMath.RelicBandBottom) };
+                placedText = FitColumnLandscape(text, toCanvas, safe, ownerUi, tipScale, avoid, combat);
+            }
+            if (placedText is { } pt) avoid.Add(pt);
+        }
+        if (_cardField!.GetValue(set) is Control cards && GodotObject.IsInstanceValid(cards) && cards.GetChildCount() > 0)
+            FitColumnLandscape(cards, toCanvas, safe, ownerUi, tipScale, avoid);
+    }
+
+    private UiRect? DockColumn(
+        Control column, Transform2D toCanvas, float colLeft, float colTop, float maxWidth, float maxHeight, float scale)
+    {
+        if (!column.Visible || column.Size.X < 2f || column.Size.Y < 2f || column.GetChildCount() == 0) return null;
+        ulong id = column.GetInstanceId();
+        if (!_columns.TryGetValue(id, out ColumnState? state))
+        {
+            state = new ColumnState { Original = column.Position, Written = column.Position };
+            _columns[id] = state;
+        }
+        else if ((column.Position - state.Written).LengthSquared() > 0.25f)
+        {
+            state.Original = column.Position;
+        }
+
+        float s = Math.Min(scale, Math.Min(maxWidth / column.Size.X, maxHeight / column.Size.Y));
+        Vector2 size = column.Size * s;
+        float x = colLeft;
+        float y = Math.Max(colTop, colTop + maxHeight - size.Y);
+        var placed = new UiRect(x, y, size.X, size.Y);
+        Vector2 local = toCanvas.AffineInverse() * new Vector2(placed.X, placed.Y);
+        column.Scale = new Vector2(s, s);
+        column.Position = local;
+        state.Written = local;
+        return placed;
+    }
+
+    private UiRect? FitColumnLandscape(
+        Control column, Transform2D toCanvas, LandscapeSafeBounds safe, UiRect? owner, float scale, List<UiRect> avoid, bool combatText = false)
+    {
+        if (!column.Visible || column.Size.X < 2f || column.Size.Y < 2f || column.GetChildCount() == 0) return null;
+        ulong id = column.GetInstanceId();
+        if (!_columns.TryGetValue(id, out ColumnState? state))
+        {
+            state = new ColumnState { Original = column.Position, Written = column.Position };
+            _columns[id] = state;
+        }
+        else if ((column.Position - state.Written).LengthSquared() > 0.25f)
+        {
+            state.Original = column.Position;
+        }
+
+        Vector2 origin = toCanvas * state.Original;
+        var desktop = new UiRect(origin.X, origin.Y, column.Size.X, column.Size.Y);
+        float maxW = Math.Max(80f, safe.Width - 2f * Margin);
+        float maxH = Math.Max(80f, safe.Height - 2f * Margin);
+        float s = Math.Min(scale, maxW / column.Size.X);
+        s = Math.Min(s, Math.Max(0.55f, maxH / column.Size.Y));
+        Vector2 size = column.Size * s;
+
+        UiRect placed = LandscapeLayoutMath.PlaceHoverTip(desktop, owner, size.X, size.Y, safe, avoid, Margin, Gap);
+        if (combatText && owner is { } anchor && safe.ReadableFontUnits > 22f * s)
+        {
+            var area = new UiRect(safe.Left, safe.Top, safe.Width, safe.Height);
+            float readable = safe.ReadableFontUnits / 22f;
+            avoid.Add(anchor.Grow(Gap));
+            var docks = TopDocks(area, column.Size * readable, anchor.CenterX, avoid);
+            PlacedTip larger = PhoneActionPlacement.PlaceTipAvoiding(desktop, owner, column.Size.X, column.Size.Y,
+                readable, s, area, avoid, docks, Margin, Gap);
+            if (larger.Scale > s && larger.Rect.Bottom <= safe.Bottom && !avoid.Exists(larger.Rect.Intersects))
+            {
+                placed = larger.Rect;
+                s = larger.Scale;
+            }
+        }
+        Vector2 local = toCanvas.AffineInverse() * new Vector2(placed.X, placed.Y);
+        column.Scale = new Vector2(s, s);
+        column.Position = local;
+        state.Written = local;
+        return placed;
+    }
+
+    private bool ShowCardDetails(Control set, Control owner)
+    {
+        if (PhoneChoiceConfirm.ShopDetailFor(owner) is not { } detail) return false;
+        Control? keywords = _textField!.GetValue(set) as Control;
+        if (keywords is FlowContainer column) FitKeywordFlow(column);
+        return detail.ShowTips(set, keywords, _cardField!.GetValue(set) as Control);
+    }
+
+    private void FitSet(Control set, Rect2 canvas, float scale, List<UiRect> combatAvoid, UiRect? handGap)
     {
         var ownerControl = _ownerField?.GetValue(set) as Control;
         bool validOwner = ownerControl != null && GodotObject.IsInstanceValid(ownerControl) && ownerControl.IsInsideTree();
         Rect2? ownerRect = validOwner ? ExpandedOwnerRect(ownerControl!, canvas) : null;
         UiRect? ownerUi = ownerRect is { } or ? ToUiRect(or) : null;
-        UiRect safe = SafePortraitRect(set, canvas);
+        bool creatureTip = combatAvoid.Count > 0 && validOwner && IsCombatOwner(ownerControl!);
+        float points = creatureTip ? (float)SafeAreaCanvas.ShortEdgePoints() : 0f;
+        bool compactCombat = creatureTip && PortraitCombatMath.UseBottomRow(canvas.Size.Y);
+        bool compactPhone = compactCombat && points < LandscapeLayoutMath.DesktopShortEdgePoints;
+        if (!compactPhone && _combatFonts.Count != 0) LandscapeSafeArea.RestoreRichFontSizes(_combatFonts);
+        UiRect safe = SafePortraitRect(set, canvas, bottomPadding: compactCombat ? 0f : 12f);
 
-        var avoid = new List<UiRect>(combatIntents.Count + 4);
+        var avoid = new List<UiRect>(combatAvoid.Count + 4);
         var preferredDocks = new List<UiRect>();
         float minScale = MinFitScale;
 
@@ -193,8 +593,21 @@ internal sealed class PhoneHoverTips
         Control? rewardScreen = validOwner ? FindCardRewardScreen(ownerControl!) : null;
         Control? chooseCardScreen = validOwner && rewardScreen == null ? FindChooseCardScreen(ownerControl!) : null;
 
-        if (shopInventory != null)
+        if (validOwner && PhoneTouchScroll.UsingTouch && FindAncestorByName(ownerControl!, "NCardGrid") is { } grid &&
+            PortraitBetweenLayout.IsSelectionGrid(grid) && FitDockedTips(set, PortraitBetweenLayout.GridTipSpace(grid, canvas.Size), PortraitTipScale))
+            return;
+
+        if (validOwner && OpenEpoch(ownerControl!)?.GetNodeOrNull<Control>("StoryNav") is { } nav &&
+            nav.IsVisibleInTree())
         {
+            float bottom = OwnerRect(nav).Position.Y - Gap;
+            preferredDocks.Add(new UiRect(safe.X, safe.Y, safe.Width, bottom - safe.Y));
+            ownerUi = null;
+        }
+        else if (shopInventory != null)
+        {
+            if (ShowCardDetails(set, ownerControl!)) return;
+            if (ownerControl!.GetType().Name == "NBlitzMerchantSlot") scale = Math.Max(scale, 32f / 22f);
             minScale = 0.80f;
             CollectPortraitShopConstraints(shopInventory, avoid, preferredDocks);
         }
@@ -208,9 +621,50 @@ internal sealed class PhoneHoverTips
             minScale = 0.85f;
             CollectPortraitChooseCardConstraints(chooseCardScreen, ownerControl!, safe, avoid, preferredDocks);
         }
-        else if (combatIntents.Count > 0)
+        else if (combatAvoid.Count > 0)
         {
-            avoid.AddRange(combatIntents);
+            avoid.AddRange(combatAvoid);
+            if (creatureTip || PhoneTouchCards.RaisedHolder != null)
+            {
+                Window window = set.GetWindow();
+                float barBottom = PortraitLayout.ComputeCapHeight(window) + PortraitLayout.VisibleRunHeight(window);
+                if (compactPhone && PortraitLayout.Current?.VisibleRelicInventory is { } relics &&
+                    PortraitLayout.ActiveRelicBandHeight(window) <= PortraitBands.MinTarget)
+                {
+                    barBottom = PortraitLayout.ComputeCapHeight(window) + PortraitBands.TopBarHeight;
+                    foreach (Node item in relics.GetChildren())
+                        if (item is Control { Visible: true } holder)
+                            avoid.Add(ToUiRect(OwnerRect(PhoneHitArea.Of(holder) ?? holder).Grow(Gap)));
+                }
+                if (barBottom > safe.Y && barBottom < safe.Bottom)
+                    safe = new UiRect(safe.X, barBottom, safe.Width, safe.Bottom - barBottom);
+                if (ownerUi is { } anchor && creatureTip)
+                {
+                    if (compactCombat && !compactPhone)
+                        minScale = LandscapeLayoutMath.MinReadableFontPoints * canvas.Size.X / (22f * points);
+                    scale = Math.Max(scale, 32f / 22f);
+                    float top = anchor.Y - anchor.Height * 0.5f;
+                    float right = anchor.Right + Gap;
+                    preferredDocks.Add(new UiRect(safe.X, top, anchor.X - Gap - safe.X, anchor.Height));
+                    preferredDocks.Add(new UiRect(right, top, safe.Right - right, anchor.Height));
+                }
+                if (handGap is { } gap)
+                {
+                    preferredDocks.Add(gap);
+                    float middleTop = safe.Y;
+                    float fullWidthTop = gap.Y;
+                    foreach (UiRect part in combatAvoid)
+                    {
+                        if (part.Y >= gap.Bottom - 0.5f) continue;
+                        if (part.X < gap.Right && part.Right > gap.X) middleTop = Math.Max(middleTop, part.Bottom);
+                        fullWidthTop = Math.Max(fullWidthTop, part.Bottom);
+                    }
+                    if (middleTop < gap.Y)
+                        preferredDocks.Add(new UiRect(gap.X, middleTop, gap.Width, gap.Bottom - middleTop));
+                    if (fullWidthTop < gap.Bottom)
+                        preferredDocks.Add(new UiRect(safe.X, fullWidthTop, safe.Width, gap.Bottom - fullWidthTop));
+                }
+            }
         }
 
         CollectPortraitMapLegendAvoid(avoid);
@@ -219,8 +673,22 @@ internal sealed class PhoneHoverTips
         UiRect? placedText = null;
         if (_textField!.GetValue(set) is Control text && GodotObject.IsInstanceValid(text))
         {
-            if (text is FlowContainer flow) MakeOneColumn(flow);
-            placedText = FitColumnPortrait(text, toCanvas, safe, ownerUi, scale, minScale, avoid, preferredDocks);
+            if (text is FlowContainer flow) FitKeywordFlow(flow);
+            if (compactCombat && ownerUi is { } owner)
+            {
+                if (compactPhone)
+                {
+                    if (PhoneActionPlacement.FindCombatTipSpace(safe.Grow(-5f), owner, avoid,
+                        text.Size.X, text.Size.Y, minScale, scale) is { } space)
+                    {
+                        preferredDocks.Add(space);
+                        FitCombatText(text, space.Width / text.Size.X * points / canvas.Size.X);
+                    }
+                }
+                else preferredDocks.AddRange(TopDocks(safe, text.Size * Math.Max(minScale, 1f), owner.CenterX, avoid));
+            }
+            placedText = FitColumnPortrait(text, toCanvas, safe, ownerUi, scale, minScale, avoid, preferredDocks,
+                margin: compactCombat ? 4f : Margin);
         }
         if (_cardField!.GetValue(set) is Control cards && GodotObject.IsInstanceValid(cards) && cards.GetChildCount() > 0)
         {
@@ -238,13 +706,50 @@ internal sealed class PhoneHoverTips
         }
     }
 
-    private static UiRect SafePortraitRect(Control set, Rect2 canvas)
+    private void FitCombatText(Control column, float pointsPerUnit)
+    {
+        if (pointsPerUnit <= 0f || 22f * pointsPerUnit >= LandscapeLayoutMath.MinReadableFontPoints) return;
+        // Longer descriptions wrap and force the entire panel to shrink at larger sizes.
+        int font = Math.Min(25, (int)MathF.Ceiling(LandscapeLayoutMath.MinReadableFontPoints / pointsPerUnit));
+        foreach (Node tip in column.GetChildren())
+            if (tip.FindChild("Description", recursive: true, owned: false) is RichTextLabel body &&
+                !_combatFonts.ContainsKey(body.GetInstanceId()) && body.GetThemeFontSize("normal_font_size") < font)
+                LandscapeSafeArea.SetRichFontSize(body, font, _combatFonts);
+    }
+
+    private bool FitDockedTips(Control set, UiRect dock, float maxScale)
+    {
+        if (dock.Height <= 0f) return false;
+        var text = _textField!.GetValue(set) as FlowContainer;
+        var cards = _cardField!.GetValue(set) as Control;
+        if (text?.GetChildCount() == 0 || text is { Visible: false }) text = null;
+        if (cards?.GetChildCount() == 0 || cards is { Visible: false }) cards = null;
+        if (text == null && cards == null) return false;
+        if (text != null)
+            FitKeywordFlow(text, cards == null && text.GetChildCount() >= (SafeAreaCanvas.IsPortrait ? 3 : 2));
+        float width = (text?.Size.X ?? 0f) + (cards?.Size.X ?? 0f);
+        float height = Math.Max(text?.Size.Y ?? 0f, cards?.Size.Y ?? 0f);
+        if (width < 2f || height < 2f) return false;
+        float gap = text != null && cards != null ? Gap : 0f;
+        float scale = Math.Min(maxScale, Math.Min((dock.Width - gap) / width, dock.Height / height));
+        float left = dock.CenterX - (width * scale + gap) / 2f;
+        Transform2D toCanvas = set.GetGlobalTransformWithCanvas();
+        if (text != null)
+        {
+            DockColumn(text, toCanvas, left, dock.Y, dock.Width, text.Size.Y * scale, scale);
+            left += text.Size.X * scale + gap;
+        }
+        if (cards != null) DockColumn(cards, toCanvas, left, dock.Y, dock.Width, cards.Size.Y * scale, scale);
+        return true;
+    }
+
+    private static UiRect SafePortraitRect(Control set, Rect2 canvas, float bottomPadding = 12f)
     {
         if (set.GetWindow() is not { } window) return ToUiRect(canvas);
         Rect2 display = DisplayServer.GetDisplaySafeArea();
         Rect2 safe = canvas.Intersection(window.GetFinalTransform().AffineInverse() * display);
         if (!safe.HasArea()) safe = canvas;
-        float bottom = Math.Max(safe.Position.Y + 100f, safe.End.Y - 12f);
+        float bottom = Math.Max(safe.Position.Y + 100f, safe.End.Y - bottomPadding);
         return new UiRect(safe.Position.X, safe.Position.Y, safe.Size.X, bottom - safe.Position.Y);
     }
 
@@ -299,13 +804,26 @@ internal sealed class PhoneHoverTips
     }
 
     /// <summary>
-    /// Tips that only name a keyboard shortcut and a browsing grid's cards, which a drag starts on: under touch they are
-    /// hidden so they do not stay over the grid after the finger lifts.
+    /// Tips that only name a keyboard or mouse shortcut (top-bar buttons, map drawing tools), a browsing grid's cards
+    /// (portrait), and the landscape card library's sidebar, whose "Toggle Common cards." tips repeat their labels: a
+    /// drag that scrolls the sidebar starts as a press on one of them, and leaves that tip over the grid after release.
     /// </summary>
-    private static bool HiddenOnTouch(Control owner)
+    private static bool HiddenOnTouch(Control owner, bool portrait)
     {
         string name = owner.GetType().Name;
-        return ShortcutButtonTypes.Contains(name) || (name == "NGridCardHolder" && IsBrowseGridHolder(owner));
+        if (portrait && name == "NGridCardHolder" && FindAncestorByName(owner, "NCardGrid") is { } grid &&
+            PortraitBetweenLayout.IsSelectionGrid(grid) && !grid.GetGlobalRect().HasPoint(OwnerRect(owner).GetCenter()))
+            return true;
+        return ShortcutButtonTypes.Contains(name) || owner.GetParent()?.Name == "DrawingTools" ||
+            (portrait && name == "NGridCardHolder" && IsBrowseGridHolder(owner)) ||
+            (!portrait && InLandscapeSidebar(owner));
+    }
+
+    private static bool InLandscapeSidebar(Control owner)
+    {
+        for (Node? node = owner.GetParent(); node != null; node = node.GetParent())
+            if (node.Name == "LandscapeSidebarScroll") return true;
+        return false;
     }
 
     private static bool IsBrowseGridHolder(Control holder) =>
@@ -323,12 +841,28 @@ internal sealed class PhoneHoverTips
 
     private static void CollectPortraitShopConstraints(Control inventory, List<UiRect> avoid, List<UiRect> preferredDocks)
     {
+        UiRect? backRect = inventory.GetNodeOrNull<Control>("%BackButton") is { } back && back.IsVisibleInTree()
+            ? ToUiRect(back.GetGlobalRect()).Grow(Gap) : null;
+        if (backRect is { } button) avoid.Add(button);
         if (inventory.GetNodeOrNull<Control>("PhoneShopCardDetail") is { } detail && detail.IsVisibleInTree())
             avoid.Add(ToUiRect(detail.GetGlobalRect().Grow(8f)));
         else if (PhoneChoiceConfirm.ShopDockSpace() is { } dock)
+        {
+            if (inventory.GetNodeOrNull<Control>("%BlitzSelectionText") is { } counter && counter.IsVisibleInTree())
+            {
+                UiRect count = ToUiRect(OwnerRect(counter)).Grow(Gap);
+                avoid.Add(count);
+                float top = count.Bottom;
+                float height = Math.Min(300f, dock.Y - top - Gap);
+                if (height > 100f)
+                {
+                    dock = new UiRect(count.X, top, count.Width, height);
+                    if (backRect is { } edge && edge.Intersects(dock))
+                        dock = new UiRect(edge.Right, top, dock.Right - edge.Right, height);
+                }
+            }
             preferredDocks.Add(dock);
-        if (inventory.GetNodeOrNull<Control>("%BackButton") is { } back && GodotObject.IsInstanceValid(back) && back.IsVisibleInTree())
-            avoid.Add(ToUiRect(back.GetGlobalRect()).Grow(8f));
+        }
         if (PhoneChoiceConfirm.ShopBuyButton() is { } buy)
             avoid.Add(ToUiRect(buy.GetGlobalRect()).Grow(8f));
     }
@@ -402,15 +936,26 @@ internal sealed class PhoneHoverTips
 
         if (cardRects.Count == 0) return;
 
-        float cardsBottom = 0f;
+        float cardsTop = float.PositiveInfinity, cardsBottom = 0f;
         foreach (UiRect cr in cardRects)
+        {
+            cardsTop = Math.Min(cardsTop, cr.Y);
             cardsBottom = Math.Max(cardsBottom, cr.Bottom);
+        }
 
         // First choice: the full-width band between the cards and Skip/Choose/Peek, where a tip covers nothing.
         float bandTop = cardsBottom + 8f;
         float bandBottom = altsTop - 8f;
         if (bandBottom > bandTop + 80f)
             preferredDocks.Add(new UiRect(safe.X + Margin, bandTop, safe.Width - 2f * Margin, bandBottom - bandTop));
+
+        if (cardRects.Count == 4)
+        {
+            cardRects.Sort((a, b) => a.CenterX.CompareTo(b.CenterX));
+            float left = Math.Max(cardRects[0].Right, cardRects[1].Right) + 8f;
+            float right = Math.Min(cardRects[2].X, cardRects[3].X) - 8f;
+            if (right > left) preferredDocks.Add(new UiRect(left, cardsTop, right - left, bandBottom - cardsTop));
+        }
 
         // Next: the spaces beside the centred bottom card in a 2 + 1 layout.
         if (cardRects.Count == 3)
@@ -456,6 +1001,13 @@ internal sealed class PhoneHoverTips
                 result.Add(new UiRect(dock.X, dock.Y, pt.X - 8f - dock.X, dock.Height));
             if (dock.Right - (pt.Right + 8f) >= 180f)
                 result.Add(new UiRect(pt.Right + 8f, dock.Y, dock.Right - (pt.Right + 8f), dock.Height));
+            if (dock.Height > dock.Width)
+            {
+                if (dock.Bottom - pt.Bottom > 8f)
+                    result.Add(new UiRect(dock.X, pt.Bottom + 8f, dock.Width, dock.Bottom - pt.Bottom - 8f));
+                if (pt.Y - dock.Y > 8f)
+                    result.Add(new UiRect(dock.X, dock.Y, dock.Width, pt.Y - dock.Y - 8f));
+            }
         }
         return result;
     }
@@ -468,7 +1020,8 @@ internal sealed class PhoneHoverTips
         float maxScale,
         float minScale,
         List<UiRect> avoid,
-        List<UiRect>? preferredDocks)
+        List<UiRect>? preferredDocks,
+        float margin = Margin)
     {
         if (!column.Visible || column.Size.X < 2f || column.Size.Y < 2f || column.GetChildCount() == 0) return null;
         ulong id = column.GetInstanceId();
@@ -495,7 +1048,7 @@ internal sealed class PhoneHoverTips
             safe,
             avoid,
             preferredDocks,
-            Margin,
+            margin,
             Gap);
 
         Vector2 local = toCanvas.AffineInverse() * new Vector2(placed.Rect.X, placed.Rect.Y);
@@ -507,26 +1060,28 @@ internal sealed class PhoneHoverTips
 
     private static UiRect ToUiRect(Rect2 r) => new(r.Position.X, r.Position.Y, r.Size.X, r.Size.Y);
 
-    /// <summary>
-    /// Sizes the game's text tip column to one column holding every tip. The game sets its height from tips measured before their
-    /// text wrapped, so the flow container moves the last tips into a second column, past the size this pass fits on the screen.
-    /// <para>The column is as wide as its widest tip, with a unit to spare in height because the summed tip heights can
-    /// fall a hair under the flow's need (358.9998 for 359) and wrap the last tip. It fills left to right: a tip set left
-    /// of its item fills right to left, which in a column wider than its tips draws them past its right edge.</para>
-    /// </summary>
-    private static void MakeOneColumn(FlowContainer flow)
+    // The game measures before text wraps. Reserve a whole extra unit so rounding cannot push the final tip offscreen.
+    internal static void FitKeywordFlow(FlowContainer flow, bool split = false)
     {
         float height = 0f, width = 0f;
+        float tallest = 0f;
         int count = 0;
         foreach (Node child in flow.GetChildren())
         {
             if (child is not Control tip || !tip.Visible) continue;
             Vector2 size = new(Math.Max(tip.Size.X, tip.GetCombinedMinimumSize().X), Math.Max(tip.Size.Y, tip.GetCombinedMinimumSize().Y));
             height += size.Y;
+            tallest = Math.Max(tallest, size.Y);
             width = Math.Max(width, size.X);
             count++;
         }
         if (count == 0) return;
+        if (split)
+        {
+            count = (count + 1) / 2;
+            height = tallest * count;
+            width = 2f * width + flow.GetThemeConstant("h_separation") + 1f;
+        }
         height += flow.GetThemeConstant("v_separation") * (count - 1) + 1f;
         if (flow.ReverseFill) flow.ReverseFill = false;
         if (Math.Abs(flow.Size.Y - height) > 0.5f || Math.Abs(flow.Size.X - width) > 0.5f)

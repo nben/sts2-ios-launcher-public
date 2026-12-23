@@ -218,7 +218,9 @@ public sealed partial class LauncherView
         _progressText.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
         progressHeader.AddChild(_progressText);
         _percentLabel = LauncherTheme.Text("", LauncherTheme.Figures, LauncherTheme.RowTitleSize, LauncherTheme.Accent);
-        _percentLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+        _percentLabel.CustomMinimumSize = new Vector2(140f, 0f);
+        _percentLabel.HorizontalAlignment = HorizontalAlignment.Right;
+        _percentLabel.SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
         progressHeader.AddChild(_percentLabel);
         progressBox.AddChild(progressHeader);
         _bar = new ProgressBar { MaxValue = 1, Step = 0.001, ShowPercentage = false, CustomMinimumSize = new Vector2(0, 18), MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -261,7 +263,6 @@ public sealed partial class LauncherView
         formBox.AddChild(_formSubmit);
         _formCard.AddChild(formBox);
 
-        // Scanners need the light margin around the code to find it.
         _qr = new TextureRect
         {
             CustomMinimumSize = new Vector2(QrPixels, QrPixels),
@@ -270,6 +271,7 @@ public sealed partial class LauncherView
             TextureFilter = CanvasItem.TextureFilterEnum.Nearest,
             MouseFilter = Control.MouseFilterEnum.Ignore,
         };
+        // Scanners need the light margin around the code to find it.
         _qrFrame = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ShrinkCenter, Visible = false, MouseFilter = Control.MouseFilterEnum.Pass };
         _qrFrame.AddThemeStyleboxOverride("panel", LauncherTheme.Box(Colors.White, Colors.Transparent, 0, 28, 36, 36));
         _qrFrame.AddChild(_qr);
@@ -322,7 +324,7 @@ public sealed partial class LauncherView
         Control[] workshop = CreateWorkshopControls(_page, _dock);
         Control[] settings = CreateSettingsControls(_page);
         Control[] tools = CreateToolsControls(_page, _dock);
-        Control[] cloud = CreateCloudControls(_page, _dock);
+        Control[] cloud = CreateCloudControls(_page);
         Control[] backups = CreateBackupControls(_page, _dock);
 
         _switchable =
@@ -556,8 +558,9 @@ public sealed partial class LauncherView
         AwaitChoiceAsync(() => ShowChoice(question, first, second, canGoBack, heading), cancel);
 
     /// <summary>Shows a cloud save question beside the two saves and waits for the player's answer.</summary>
-    public Task<bool> AskCloudAsync(CloudSaveComparison comparison, string question, string first, string second, CancellationToken cancel) =>
-        AwaitChoiceAsync(() => ShowCloudChoice(comparison, question, first, second), cancel);
+    public Task<bool> AskCloudAsync(CloudSaveComparison comparison, string question, string first, string second, CancellationToken cancel,
+        SaveSetKind? sendFrom = null) =>
+        AwaitChoiceAsync(() => ShowCloudChoice(comparison, question, first, second, sendFrom), cancel);
 
     private async Task<bool> AwaitChoiceAsync(Action show, CancellationToken cancel)
     {
@@ -890,9 +893,10 @@ public sealed partial class LauncherView
         double topFraction = SafeAreaCanvas.TopInset();
         if (topFraction > 0 && canvas.Y > 0) top = MathF.Max(top, (float)(topFraction * canvas.Y));
         _leftSafeInset = MathF.Max(left, 0f);
-        float side = Math.Max(LauncherTheme.SidePadding, (canvas.X - ContentWidth) / 2);
+        float usable = canvas.X - _leftSafeInset - Math.Max(right, 0f);
+        float side = Math.Max(LauncherTheme.SidePadding, (usable - ContentWidth) / 2);
         var margins = (
-            Left: (int)(Math.Max(left, 0) + side),
+            Left: (int)(_leftSafeInset + side),
             Right: (int)(Math.Max(right, 0) + side),
             Top: (int)(Math.Max(top, 0) + 12),
             Bottom: (int)(Math.Max(bottom, 0) + 28));

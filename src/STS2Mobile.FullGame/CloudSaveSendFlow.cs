@@ -36,8 +36,6 @@ public sealed class CloudSaveSendFlow
     /// <summary><c>STS2_CLOUD_SEND_DRY_RUN=1</c>: everything but the upload calls.</summary>
     public static bool DryRun => OS.GetEnvironment("STS2_CLOUD_SEND_DRY_RUN") == "1";
 
-    public Task<(Notice? Result, string? Status)> SendAsync(CancellationToken attempt) => SendAsync(SaveSetKind.Standard, attempt);
-
     public async Task<(Notice? Result, string? Status)> SendAsync(SaveSetKind sourceSet, CancellationToken attempt)
     {
         bool dryRun = DryRun;
@@ -54,8 +52,7 @@ public sealed class CloudSaveSendFlow
         }
         if (local.Count == 0)
         {
-            string setLabel = sourceSet == SaveSetKind.Modded ? "modded saves" : "saves";
-            return (Notice.Failure(NotSent, $"This {LauncherTheme.DeviceNoun()} has no {setLabel} for this account yet, so there is nothing to send. Steam Cloud is as it was."), null);
+            return (Notice.Failure(NotSent, $"This {LauncherTheme.DeviceNoun()} has no {sourceSet} saves for this account yet, so there is nothing to send. Steam Cloud is as it was."), null);
         }
 
         var connection = _login.Connection;
@@ -83,7 +80,7 @@ public sealed class CloudSaveSendFlow
                 return (NothingToSendNotice(comparison), null);
             }
 
-            if (!await AskAsync(comparison, Question(comparison, dryRun, sourceSet), attempt))
+            if (!await _view.AskCloudAsync(comparison, Question(comparison, dryRun, sourceSet), ConfirmLabel, DeclineLabel, attempt, sourceSet))
             {
                 GD.Print("Cloud send declined; Steam Cloud is unchanged.");
                 return (null, Unchanged);
@@ -190,8 +187,7 @@ public sealed class CloudSaveSendFlow
     {
         string device = LauncherTheme.DeviceNoun();
         var lines = new List<string>();
-        string fromLabel = sourceSet == SaveSetKind.Modded ? "your Modded saves" : $"this {device}";
-        string write = $"This writes {comparison.ToSend.Count} {Files(comparison.ToSend.Count)} from {fromLabel} to Steam Cloud";
+        string write = $"This writes {comparison.ToSend.Count} {Files(comparison.ToSend.Count)} from your {sourceSet} saves to Steam Cloud";
         if (comparison.ToRemove.Count > 0)
             write += $", and removes {comparison.ToRemove.Count} no longer present here ({Names(comparison.ToRemove)})";
         lines.Add(write + ".");
@@ -233,7 +229,4 @@ public sealed class CloudSaveSendFlow
 
     private static bool ConfirmedByAutoTap =>
         (OS.GetEnvironment("STS2_AUTO_TAP") ?? "").Split('|', StringSplitOptions.RemoveEmptyEntries).Contains(ConfirmLabel);
-
-    private Task<bool> AskAsync(CloudSaveComparison comparison, string question, CancellationToken attempt) =>
-        _view.AskCloudAsync(comparison, question, ConfirmLabel, DeclineLabel, attempt);
 }

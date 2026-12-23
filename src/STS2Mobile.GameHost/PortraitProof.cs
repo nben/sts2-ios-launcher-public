@@ -17,6 +17,7 @@ namespace STS2Mobile.GameHost;
 internal static partial class PortraitProof
 {
     private const string NextStepSignalPath = "user://proof-next.txt";
+    private const string RunSeed = "PORTRAITPROOF";
 
     public static async Task RunIfRequestedAsync(SceneTree tree, NGame game)
     {
@@ -84,6 +85,20 @@ internal static partial class PortraitProof
                 case "mode-menus-portrait":
                     await RunModeMenusPortraitAsync(tree, game);
                     break;
+                case "mode-rotation":
+                    await RunModeRotationAsync(tree, game);
+                    break;
+                case "blitz-shop":
+                    await RunBlitzShopAsync(tree, game);
+                    break;
+                case "hud-blitz":
+                case "hud-dread":
+                case "hud-daily":
+                case "hud-custom":
+                case "hud-start":
+                case "hud-standard":
+                    await RunHudAsync(tree, game, mode);
+                    break;
                 case "audit-run":
                     await RunInRunAuditAsync(tree, game);
                     break;
@@ -101,7 +116,8 @@ internal static partial class PortraitProof
                     await RunEventKillGlowAsync(tree, game, mode == "event-kill-glow");
                     break;
                 case "audit-victory":
-                    await RunVictoryAuditAsync(tree, game);
+                case "audit-victory-landscape":
+                    await RunVictoryAuditAsync(tree, game, mode == "audit-victory");
                     break;
                 case "touch-suite":
                     await RunTouchSuiteAsync(tree, game, landscape: false);
@@ -118,6 +134,9 @@ internal static partial class PortraitProof
                     break;
                 case "jump-audit":
                     await RunJumpAuditAsync(tree, game);
+                    break;
+                case "jump-audit-landscape":
+                    await RunLandscapeJumpAuditAsync(tree, game);
                     break;
                 case "inspect-rewards":
                 case "inspect-rewards-landscape":
@@ -236,7 +255,7 @@ internal static partial class PortraitProof
 
         await EnterEncounterAsync(sts2, tree, ironcladPlayer, "NIBBITS_NORMAL", 42UL);
 
-        // Exhaust 4 cards through CardCmd.Exhaust so NExhaustPileButton animates into the mid-bar next to Energy.
+        // Exhaust 4 cards through CardCmd.Exhaust so NExhaustPileButton animates into the HUD row next to Energy.
         await ExhaustCardsForProofAsync(sts2, ironcladPlayer, 4);
 
         // Replace the opening hand with ten cards, five per row, some costing more than the 2 of 3 Energy left so they draw darker.
@@ -264,9 +283,9 @@ internal static partial class PortraitProof
         await SetPlayerEnergyAsync(sts2, ironcladPlayer, 2m);
         await WaitFramesAsync(tree, 45);
         LogCombatSnapshot(tree, "combat-6-cards-before-collapse");
+        await WaitForHostStepAckAsync(tree, "combat-6-cards-before-collapse");
 
-        // Drag-play STRIKE_IRONCLAD onto Enemy 0 so hand shrinks 6 -> 5 (collapsing 2 rows -> 1 row) and Energy drops 2/3 -> 1/3.
-        await DragCardOntoEnemyAsync(tree, sts2, cardIndexInHand: 2, releaseToPlay: true);
+        await DragCardOntoEnemyAsync(tree, cardIndexInHand: 2, releaseToPlay: true);
         await WaitFramesAsync(tree, 60);
         LogCombatSnapshot(tree, "combat-5-cards");
         await WaitForHostStepAckAsync(tree, "combat-5-cards");
@@ -278,7 +297,7 @@ internal static partial class PortraitProof
         if (bashIdx < 0) bashIdx = 0;
 
         int hpBefore = GetEnemyHp(sts2, enemyIndex: 0);
-        Vector2 releaseWinPos = await DragCardOntoEnemyAsync(tree, sts2, bashIdx, releaseToPlay: false);
+        Vector2 releaseWinPos = await DragCardOntoEnemyAsync(tree, bashIdx, releaseToPlay: false);
         await WaitFramesAsync(tree, 25);
         LogCombatSnapshot(tree, "combat-targeting-arrow");
         await WaitForHostStepAckAsync(tree, "combat-targeting-arrow");
@@ -353,6 +372,9 @@ internal static partial class PortraitProof
         await RunConsoleCmdAsync(sts2, "AncientConsoleCmd", player, ["NEOW"]);
         await WaitFramesAsync(tree, 150);
         await BetweenStepAsync(tree, "ancient");
+        var ancientOptions = OptionButtons(tree);
+        if (ancientOptions.Count == 0 || !ancientOptions.All(AncientTextFits) || !Separate(ancientOptions.Select(CanvasRectOf).ToArray()))
+            throw new InvalidOperationException("Ancient options overlap or a description leaves its option.");
 
         // Map at the current row, then scrolled to the top so the boss medallion shows.
         object? map = sts2.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen")!
@@ -407,12 +429,14 @@ internal static partial class PortraitProof
             n.GetType().GetProperty("Reward")?.GetValue(n)?.GetType().Name == "CardReward");
         cardRewardButton?.Call("ForceClick");
         await WaitFramesAsync(tree, 60);
+        await TapFtueConfirmAsync(tree);
         await BetweenStepAsync(tree, "card-reward-3");
 
         Type overlayType = sts2.GetType("MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack", throwOnError: true)!;
         object overlays = overlayType.GetProperty("Instance", BindingFlags.Public | BindingFlags.Static)!.GetValue(null)!;
         ShowFourCardReward(sts2, player);
         await WaitFramesAsync(tree, 60);
+        await TapFtueConfirmAsync(tree);
         await BetweenStepAsync(tree, "card-reward-4");
         overlayType.GetMethod("Clear")!.Invoke(overlays, null);
         await WaitFramesAsync(tree, 30);
@@ -461,9 +485,21 @@ internal static partial class PortraitProof
         overlayType.GetMethod("Clear")!.Invoke(overlays, null);
         await WaitFramesAsync(tree, 30);
 
-        await RunConsoleCmdAsync(sts2, "EventConsoleCmd", player, ["SUNKEN_STATUE"]);
-        await WaitFramesAsync(tree, 120);
-        await BetweenStepAsync(tree, "event");
+        foreach ((string id, string step) in new[] { ("SUNKEN_STATUE", "event"), ("AROMA_OF_CHAOS", "event-aroma"),
+            ("WELCOME_TO_WONGOS", "event-wongos"), ("DOLL_ROOM", "event-dolls") })
+        {
+            await RunConsoleCmdAsync(sts2, "EventConsoleCmd", player, [id]);
+            await WaitFramesAsync(tree, 120);
+            await BetweenStepAsync(tree, step);
+            var layout = FindScreen(tree, "NEventLayout") ?? throw new InvalidOperationException($"No layout for {id}.");
+            var art = CanvasRectOf(layout.GetNode<Control>("%Portrait"));
+            var text = CanvasRectOf(layout.GetNode<Control>("VBoxContainer"));
+            var options = OptionButtons(tree).Select(CanvasRectOf).ToList();
+            var safe = ScreenBounds(tree).Grow(1f);
+            if (art.End.Y > text.Position.Y || !safe.Encloses(text) || options.Count == 0 ||
+                !options.All(o => safe.Encloses(o) && o.Size.Y >= PortraitBands.MinTarget - 1f) || !Separate(options.ToArray()))
+                throw new InvalidOperationException($"{id} art={art} text={text} options={string.Join(", ", options)} safe={safe}");
+        }
 
         await RunConsoleCmdAsync(sts2, "RoomConsoleCmd", player, ["RestSite"]);
         await WaitFramesAsync(tree, 120);
@@ -471,6 +507,13 @@ internal static partial class PortraitProof
         DismissFtues(tree, sts2);
         await WaitFramesAsync(tree, 20);
         await BetweenStepAsync(tree, "rest-clear");
+        Control camp = FindScreen(tree, "NRestSiteRoom")!.GetNode<Control>("BgContainer");
+        float floorY = Descendants(camp).OfType<TextureRect>().Where(c => c.Name.ToString().StartsWith("RestSiteBG", StringComparison.Ordinal))
+            .Select(c => CanvasRectOf(c).End.Y).DefaultIfEmpty().Max();
+        Rect2 view = tree.Root.GetVisibleRect();
+        Vector2 seat = camp.GetNode<Control>("Character_1").GetGlobalTransformWithCanvas().Origin;
+        if (floorY < view.End.Y - 2f || !view.Grow(-90f).HasPoint(seat))
+            throw new InvalidOperationException($"Rest site floor={floorY:F0} seat={seat} view={view}");
 
         await RunConsoleCmdAsync(sts2, "RoomConsoleCmd", player, ["Treasure"]);
         await WaitFramesAsync(tree, 120);
@@ -669,7 +712,7 @@ internal static partial class PortraitProof
             await RunConsoleCmdAsync(sts2, "CardConsoleCmd", player, [id, "Hand"]);
     }
 
-    private static async Task<Vector2> DragCardOntoEnemyAsync(SceneTree tree, Assembly sts2, int cardIndexInHand, bool releaseToPlay)
+    private static async Task<Vector2> DragCardOntoEnemyAsync(SceneTree tree, int cardIndexInHand, bool releaseToPlay)
     {
         var holders = Descendants(tree.Root)
             .Where(n => n.GetType().FullName == "MegaCrit.Sts2.Core.Nodes.Cards.Holders.NHandCardHolder" &&
@@ -776,6 +819,11 @@ internal static partial class PortraitProof
         if (orbCmd.GetMethod("AddSlots", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, [player, 5]) is Task slotsTask)
             await slotsTask;
 
+        await ChannelOrbsAsync(sts2, player, ctx, orbCmd);
+    }
+
+    private static async Task ChannelOrbsAsync(Assembly sts2, object player, object ctx, Type orbCmd)
+    {
         MethodInfo channelGeneric = orbCmd.GetMethods(BindingFlags.Public | BindingFlags.Static)
             .First(m => m.Name == "Channel" && m.IsGenericMethodDefinition);
         foreach (string orbClass in new[] { "LightningOrb", "FrostOrb", "DarkOrb", "PlasmaOrb", "GlassOrb" })
@@ -820,6 +868,7 @@ internal static partial class PortraitProof
     {
         ClearNextStepFile();
         await EnsureLandscapeAsync(tree, game);
+        await EnsureSafeAreaAsync(tree, game);
         Assembly sts2 = typeof(NGame).Assembly;
         int foolIndex = FindCharacterIndex(sts2, "Fool");
         object player = await StartProofRunAsync(tree, game, characterIndex: foolIndex, fivePotions: false, thirtyRelics: false, pageTwo: false, addThreePotions: false, closeRelicHover: true);
@@ -1040,7 +1089,10 @@ internal static partial class PortraitProof
         bool pageTwo,
         bool addThreePotions = false,
         bool closeRelicHover = false,
-        bool shouldSave = false)
+        bool shouldSave = false,
+        string mode = "Standard",
+        Array? modifiers = null,
+        bool startingLoadout = false)
     {
         Assembly sts2 = typeof(NGame).Assembly;
         Type modelDbType = sts2.GetType("MegaCrit.Sts2.Core.Models.ModelDb", throwOnError: true)!;
@@ -1054,6 +1106,7 @@ internal static partial class PortraitProof
 
         void Equip(object player, int slotsAscensionTakes, bool silent)
         {
+            if (startingLoadout) return;
             playerType.GetProperty("Gold")!.SetValue(player, 1420);
             if (!fivePotions && !addThreePotions) return;
 
@@ -1072,24 +1125,26 @@ internal static partial class PortraitProof
         }
 
         object acts = actModelType.GetMethod("GetDefaultList", BindingFlags.Public | BindingFlags.Static)!.Invoke(null, null)!;
-        Array emptyModifiers = Array.CreateInstance(modifierModelType, 0);
-        object standardMode = Enum.ToObject(gameModeType, 1);
-
         MethodInfo startRun = typeof(NGame).GetMethod("StartNewSingleplayerRun")!;
+        bool takesPlayer = startRun.GetParameters()[0].ParameterType == playerType;
+        modifiers ??= Array.CreateInstance(modifierModelType, 0);
+        object gameMode = Enum.Parse(gameModeType, takesPlayer && mode == "Custom" ? "Standard" : mode);
+        int ascension = startingLoadout ? 0 : mode switch { "Blitz" => 5, "Daily" => 0, _ => 10 };
+        DateTimeOffset? dailyTime = mode == "Daily" ? DateTimeOffset.UnixEpoch : null;
         object player;
-        if (startRun.GetParameters()[0].ParameterType == playerType)
+        if (takesPlayer)
         {
             object unlockState = typeof(SaveManager).GetMethod("GenerateUnlockStateFromProgress")!.Invoke(SaveManager.Instance, null)!;
             MethodInfo createPlayer = playerType.GetMethods(BindingFlags.Public | BindingFlags.Static)
                 .First(m => m.Name == "CreateForNewRun" && m.GetParameters().Length == 3);
             player = createPlayer.Invoke(null, [character, unlockState, 1UL])!;
             Equip(player, slotsAscensionTakes: 1, silent: true); // Ascension 10 takes a potion slot during InitializeNewRun.
-            await (Task)startRun.Invoke(game, [player, shouldSave, acts, emptyModifiers, "PORTRAIT21B", standardMode, false, 10, null])!;
+            await (Task)startRun.Invoke(game, [player, shouldSave, acts, modifiers, RunSeed, gameMode, mode == "Custom", ascension, dailyTime])!;
         }
         else
         {
-            // Where StartNewSingleplayerRun takes the character (Stable), the game makes the run's player, so it is equipped after the start.
-            var runTask = (Task)startRun.Invoke(game, [character, shouldSave, acts, emptyModifiers, "PORTRAIT21B", standardMode, 10, null])!;
+            // Where StartNewSingleplayerRun takes the character, the game makes the run's player, so it is equipped after the start.
+            var runTask = (Task)startRun.Invoke(game, [character, shouldSave, acts, modifiers, RunSeed, gameMode, ascension, dailyTime])!;
             await runTask;
             object runState = runTask.GetType().GetProperty("Result")!.GetValue(runTask)!;
             player = ((IEnumerable)runState.GetType().GetProperty("Players")!.GetValue(runState)!).Cast<object>().First();
@@ -1114,36 +1169,7 @@ internal static partial class PortraitProof
 
         if (thirtyRelics)
         {
-            var currentRelics = (ICollection)playerType.GetProperty("Relics")!.GetValue(player)!;
-            var allRelics = ((IEnumerable)modelDbType.GetProperty("AllRelics")!.GetValue(null)!).Cast<object>();
-            MethodInfo addRelic = playerType.GetMethod("AddRelicInternal")!;
-            foreach (object canonical in allRelics)
-            {
-                if (currentRelics.Count >= 30) break;
-                Type rt = canonical.GetType();
-                bool pickup = (bool)(rt.GetProperty("HasUponPickupEffect")?.GetValue(canonical) ?? false);
-                bool pets = (bool)(rt.GetProperty("SpawnsPets")?.GetValue(canonical) ?? false) ||
-                            (bool)(rt.GetProperty("AddsPet")?.GetValue(canonical) ?? false);
-                const BindingFlags DeclInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-                bool altersCombat = rt.GetMethods(DeclInst).Any(m =>
-                    typeof(Task).IsAssignableFrom(m.ReturnType) ||
-                    m.Name.Contains("HandDraw", StringComparison.Ordinal) ||
-                    m.Name.Contains("Energy", StringComparison.Ordinal));
-                if (pickup || pets || altersCombat || rt.Name.StartsWith("Fake", StringComparison.Ordinal)) continue;
-                object mutable = rt.GetMethod("ToMutable")!.Invoke(canonical, null)!;
-                addRelic.Invoke(player, [mutable, -1, false]);
-            }
-            await WaitFramesAsync(tree, 35);
-
-            foreach (Node node in Descendants(tree.Root))
-            {
-                if (node.GetType().FullName != "MegaCrit.Sts2.Core.Nodes.Relics.NRelicInventoryHolder") continue;
-                foreach (CanvasItem item in Descendants(node).OfType<CanvasItem>())
-                {
-                    if (item.Name == "Icon" && item.Modulate.A < 0.99f)
-                        item.Modulate = Colors.White;
-                }
-            }
+            await FillRelicInventoryAsync(tree, player, 30);
 
             if (pageTwo)
             {
@@ -1163,6 +1189,44 @@ internal static partial class PortraitProof
         }
 
         return player;
+    }
+
+    private static async Task FillRelicInventoryAsync(SceneTree tree, object player, int count)
+    {
+        Type playerType = player.GetType();
+        Type modelDbType = GameType("MegaCrit.Sts2.Core.Models.ModelDb");
+        var currentRelics = (ICollection)playerType.GetProperty("Relics")!.GetValue(player)!;
+        var allRelics = ((IEnumerable)modelDbType.GetProperty("AllRelics")!.GetValue(null)!).Cast<object>();
+        MethodInfo addRelic = playerType.GetMethod("AddRelicInternal")!;
+        foreach (object canonical in allRelics)
+        {
+            if (currentRelics.Count >= count) break;
+            if (currentRelics.Cast<object>().Any(r => r.GetType() == canonical.GetType())) continue;
+            Type rt = canonical.GetType();
+            bool pickup = (bool)(rt.GetProperty("HasUponPickupEffect")?.GetValue(canonical) ?? false);
+            bool pets = (bool)(rt.GetProperty("SpawnsPets")?.GetValue(canonical) ?? false) ||
+                        (bool)(rt.GetProperty("AddsPet")?.GetValue(canonical) ?? false);
+            const BindingFlags DeclInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            bool altersCombat = rt.GetMethods(DeclInst).Any(m =>
+                typeof(Task).IsAssignableFrom(m.ReturnType) ||
+                m.Name.Contains("HandDraw", StringComparison.Ordinal) ||
+                m.Name.Contains("Energy", StringComparison.Ordinal));
+            if (pickup || pets || altersCombat || rt.Name.StartsWith("Fake", StringComparison.Ordinal)) continue;
+            object mutable = rt.GetMethod("ToMutable")!.Invoke(canonical, null)!;
+            addRelic.Invoke(player, [mutable, -1, false]);
+        }
+        if (currentRelics.Count != count) throw new InvalidOperationException($"Expected {count} relics, got {currentRelics.Count}.");
+        await WaitFramesAsync(tree, 35);
+        foreach (Node node in Descendants(tree.Root))
+        {
+            if (node.GetType().Name != "NRelicInventoryHolder") continue;
+            foreach (CanvasItem item in Descendants(node).OfType<CanvasItem>())
+            {
+                if (item.Name == "Icon" && item.Modulate.A < 0.99f)
+                    item.Modulate = Colors.White;
+            }
+        }
+        await WaitFramesAsync(tree, 10);
     }
 
     private static async Task WaitFramesAsync(SceneTree tree, int count)

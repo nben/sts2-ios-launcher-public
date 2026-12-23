@@ -46,7 +46,7 @@ internal static partial class PortraitProof
         Control scrollbar = grid.GetNode<Control>("Scrollbar");
         Control peek = Descendants(screen).OfType<Control>().First(c => c.GetType().Name == "NPeekButton");
         object[] Marked() => ((IEnumerable)Field(screen, "_selectedCards")!).Cast<object>().ToArray();
-        List<Control> Shown() => GridHolders(screen).Where(h => viewport.Intersects(CanvasRectOf(h.GetNodeOrNull<Control>("%Hitbox") ?? h))).ToList();
+        List<Control> Shown() => GridHolders(screen).Where(h => CanvasRectOf(grid).HasPoint(CentreOf(h))).ToList();
         // The card at the holder's scale with its selection glow, which reaches about 12 canvas units past the frame (the
         // highlight node's own rectangle is far larger than what it draws).
         Rect2 Drawn(Control holder) => CanvasRectOf(holder.GetNodeOrNull<Control>("%Hitbox") ?? holder).Grow(12f);
@@ -57,6 +57,8 @@ internal static partial class PortraitProof
             return $"peek={CanvasRectOf(peek).Position.Y:F0} confirm={(confirm == null ? "none" : CanvasRectOf(confirm).Position.Y.ToString("F0"))}";
         }
         float FooterTop() => Math.Min(CanvasRectOf(peek).Position.Y, ConfirmOf(screen) is { } c ? CanvasRectOf(c).Position.Y : viewport.End.Y);
+        bool Clear(Rect2[] tips) => tips.All(t => viewport.Encloses(t) &&
+            t.Position.Y >= CanvasRectOf(grid).End.Y && t.End.Y <= FooterTop());
 
         int openColumns = (int)Prop(grid, "Columns")!;
         var openTitle = ((Control)Prop(Shown()[0], "CardNode")!).GetNode<Label>("%TitleLabel");
@@ -70,14 +72,16 @@ internal static partial class PortraitProof
         await WaitFramesAsync(tree, 40);
         Rect2 bar = CanvasRectOf(scrollbar);
         Rect2 drawn = Drawn(first);
+        Rect2[] firstTips = await DrawnTipsFor(tree, first);
         await Check("discard-right-column", Marked().Length == 1 && ReferenceEquals(Marked()[0], Prop(first, "CardModel")) &&
-            drawn.End.X <= bar.Position.X && drawn.Position.X >= 0f,
-            $"card={CardName(first)} scale={first.Scale.X:F2} drawn={drawn.Position.X:F0}..{drawn.End.X:F0} scrollbar={bar.Position.X:F0}..{bar.End.X:F0}");
+            drawn.End.X <= bar.Position.X && drawn.Position.X >= 0f && Clear(firstTips) &&
+            (CardName(first) != "DefendIronclad" || firstTips.Length > 0),
+            $"card={CardName(first)} scale={first.Scale.X:F2} drawn={drawn.Position.X:F0}..{drawn.End.X:F0} scrollbar={bar.Position.X:F0}..{bar.End.X:F0} tips=[{string.Join(", ", firstTips)}]");
 
         for (int i = 0; i < 20; i++)
         {
             float before = scroll.Position.Y;
-            Vector2 from = new(viewport.Size.X * 0.5f, viewport.Size.Y * 0.62f);
+            Vector2 from = CanvasRectOf(grid).GetCenter() + new Vector2(0f, CanvasRectOf(grid).Size.Y * 0.35f);
             await DragAsync(tree, from, from - new Vector2(0, viewport.Size.Y * 0.35f), 14);
             await WaitFramesAsync(tree, 40);
             if (Math.Abs(scroll.Position.Y - before) < 2f) break;
@@ -100,9 +104,11 @@ internal static partial class PortraitProof
         await WaitFramesAsync(tree, 40);
         bar = CanvasRectOf(scrollbar);
         drawn = Drawn(intended);
+        Rect2[] finalTips = await DrawnTipsFor(tree, intended);
         await Check("discard-last-right", Marked().Length == 1 && ReferenceEquals(Marked()[0], intendedCard) &&
-            drawn.End.X <= bar.Position.X && drawn.End.Y <= FooterTop(),
-            $"card={CardName(intended)} drawn=({drawn.Position.X:F0},{drawn.Position.Y:F0})-({drawn.End.X:F0},{drawn.End.Y:F0}) scrollbar={bar.Position.X:F0} {Footer()}");
+            drawn.End.X <= bar.Position.X && drawn.End.Y <= FooterTop() && Clear(finalTips) &&
+            (CardName(intended) != "AscendersBane" || finalTips.Length >= 4),
+            $"card={CardName(intended)} drawn=({drawn.Position.X:F0},{drawn.Position.Y:F0})-({drawn.End.X:F0},{drawn.End.Y:F0}) scrollbar={bar.Position.X:F0} {Footer()} tips=[{string.Join(", ", finalTips)}]");
 
         await TapAsync(tree, CentreOf(peek));
         await WaitFramesAsync(tree, 40);

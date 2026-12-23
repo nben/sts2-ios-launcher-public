@@ -88,21 +88,19 @@ internal static partial class PortraitProof
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
             .First(m => m.Name == "Add" && m.IsGenericMethodDefinition && m.GetParameters().Length == 2)
             .MakeGenericMethod(ratType);
+        static string Slot(Control enemy) => Prop(Prop(enemy, "Entity")!, "SlotName") as string
+            ?? throw new InvalidOperationException("Rat has no encounter slot.");
         foreach (string slot in new[] { "first", "second", "third", "fourth", "fifth" })
         {
-            if (GetLivingEnemyNodes(tree).Count >= count) break;
-            try
-            {
-                if (addRat.Invoke(null, [combatState, slot]) is Task t)
-                    await t;
-                await WaitFramesAsync(tree, 45);
-            }
-            catch (Exception)
-            {
-                // The slot is taken: the next one.
-            }
+            var living = GetLivingEnemyNodes(tree);
+            if (living.Count >= count) break;
+            if (living.Any(c => Slot(c) == slot)) continue;
+            await (Task)addRat.Invoke(null, [combatState, slot])!;
+            await WaitFramesAsync(tree, 45);
         }
-        await WaitFramesAsync(tree, 45);
+        var slots = GetLivingEnemyNodes(tree).Select(Slot).ToArray();
+        if (slots.Length != count || slots.Distinct().Count() != count)
+            throw new InvalidOperationException($"Expected {count} separate rats, found slots {string.Join(", ", slots)}.");
     }
 
     /// <summary>Each creature's scale, its visuals' size at scale 1, its drawn visuals on the canvas and its feet.</summary>

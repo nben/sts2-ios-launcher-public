@@ -124,6 +124,12 @@ internal static partial class PortraitProof
             List<Control> cards = RewardCards(cardScreen);
             if (cards.Count > 0)
             {
+                Vector2 point = tree.Root.GetFinalTransform() * CentreOf(cards[0]);
+                SendMouseMotion(point, Vector2.One, leftMask: false);
+                await WaitFramesAsync(tree, 20);
+                if (HoveredRewardCardCount(cardScreen) != 1 || Field(cards[0], "_isHovered") is not true ||
+                    PhoneCardRewardChoice.SelectedIndex(cardScreen) >= 0)
+                    throw new InvalidOperationException("Moving the pointer did not preview just the first card.");
                 await TapAsync(tree, CentreOf(cards[0]));
                 await WaitFramesAsync(tree, 30);
                 Control? active = FindScreen(tree, "NCardRewardSelectionScreen");

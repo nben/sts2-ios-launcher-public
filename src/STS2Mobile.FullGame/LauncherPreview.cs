@@ -142,7 +142,7 @@ public static class LauncherPreview
                 break;
             case "notprepared":
                 view.Step = SetupStep.Download;
-                view.SetNotice(Notice.Failure("Not prepared", $"Game version 0.103.2 has not been tested with this app, and it cannot be prepared for this {device}: the change "
+                view.SetNotice(Notice.Failure("Not prepared", $"Game version 0.103.2 has not been tested with this app, and the app cannot prepare it: the change "
                     + "\"No LAN play\" does not fit it (Godot.ENetConnection is not in this game version.), and the game cannot run without that change. Nothing was changed.\n"
                     + GameAssemblyPreparation.RefusalNext));
                 view.ShowEntry(EntryScreen.For(facts with { NoGameReason = noGame }));
@@ -156,23 +156,17 @@ public static class LauncherPreview
                     modsEnabled: false, SaveSetKind.Standard, backupCount: 4);
                 break;
             case "cloud-modded":
-                view.ShowCloudSaves(
-                    new LocalSaveSummary(
-                        new SaveSetSummary(37, 2, 148, new System.DateTimeOffset(2026, 11, 20, 10, 0, 0, System.TimeSpan.Zero)),
-                        new SaveSetSummary(42, 2, 153, new System.DateTimeOffset(2026, 11, 24, 13, 40, 0, System.TimeSpan.Zero)),
-                        ModdedMatchesStandard: false, ModdedIsNewer: true),
-                    modsEnabled: true, SaveSetKind.Standard, backupCount: 6);
+                var saves = new LocalSaveSummary(
+                    new SaveSetSummary(37, 2, 148, new System.DateTimeOffset(2026, 11, 20, 10, 0, 0, System.TimeSpan.Zero)),
+                    new SaveSetSummary(42, 2, 153, new System.DateTimeOffset(2026, 11, 24, 13, 40, 0, System.TimeSpan.Zero)),
+                    ModdedMatchesStandard: false, ModdedIsNewer: true);
+                view.ShowCloudSaves(saves, modsEnabled: true, SaveSetKind.Standard, backupCount: 6);
                 break;
             case "cloud-error":
                 view.SetNotice(Notice.Failure("Saves not downloaded",
                     CloudDiagnostics.Describe(new Steam.Network.NetworkPolicyException(Steam.Network.NetworkPolicyFailure.InvalidDestination,
                         "scheme=https host=steamcloud-eu-new.example.net port=443"), "download", device) + " Your local saves were not changed."));
-                view.ShowCloudSaves(
-                    new LocalSaveSummary(
-                        new SaveSetSummary(37, 2, 148, new System.DateTimeOffset(2026, 11, 24, 13, 15, 0, System.TimeSpan.Zero)),
-                        new SaveSetSummary(0, 0, 0, null),
-                        ModdedMatchesStandard: true, ModdedIsNewer: false),
-                    modsEnabled: false, SaveSetKind.Standard, backupCount: 4);
+                view.ShowCloudSaves();
                 break;
             case "backups":
                 view.ShowBackups(PreviewBackups);
@@ -181,7 +175,7 @@ public static class LauncherPreview
                 view.ShowBackups([]);
                 break;
             case "backup-restore":
-                view.ShowBackupDetail(PreviewBackups[0]);
+                view.ShowBackupDetail(PreviewBackups[3]);
                 break;
             case "account":
                 view.ShowAccount("player_one", lockToken: true, tokenLocked: true);
@@ -196,7 +190,7 @@ public static class LauncherPreview
             case "settings-custom":
                 view.ShowSettings(
                     LauncherAppearanceMode.Dark,
-                    PhoneGraphicsSettings.Default with { Resolution = RenderResolution.Full, LowerIdleFrameRate = true, CoolDownWhenHot = false, PortraitMode = true, PortraitDefault = true, ScreenFit = ScreenFit.FullScreen },
+                    PhoneGraphicsSettings.Default with { Resolution = RenderResolution.Full, LowerIdleFrameRate = true, CoolDownWhenHot = false, PortraitMode = true, PortraitDefault = true, ScreenFit = ScreenFit.SafeArea },
                     appliedFactor: PhoneGraphicsSettings.Default.ResolutionFactor);
                 break;
             case "tools":
@@ -224,7 +218,7 @@ public static class LauncherPreview
                 break;
             case "progress":
                 view.Step = SetupStep.Download;
-                view.ShowProgress(GameInstallMessages.Progress(42, 504_000_000, 1_200_000_000), 0.42, canGoBack: true);
+                view.ShowProgress(GameInstallMessages.Progress(504_000_000, 1_200_000_000), 0.42, canGoBack: true);
                 break;
             case "prepare":
                 view.Step = SetupStep.Prepare;
@@ -232,7 +226,7 @@ public static class LauncherPreview
                 break;
             case "choice":
                 view.Step = SetupStep.Download;
-                view.ShowChoice(GameInstallMessages.ChooseVersion, "Normal version", "Beta version", canGoBack: true);
+                view.ShowChoice(GameInstallMessages.ChooseVersion, GameInstallMessages.StableLabel, GameInstallMessages.BetaLabel, canGoBack: true);
                 break;
             case "delete":
                 view.ShowChoice(GameInstallMessages.ConfirmDelete(2_000_000_000, device), "Delete the game", null, canGoBack: true);
@@ -269,15 +263,16 @@ public static class LauncherPreview
                 view.ShowEntry(EntryScreen.For(facts));
                 break;
             case "cloudget":
-                view.ShowCloudChoice(PreviewComparison, "Steam Cloud holds 3 profiles and 251 finished runs (last played 2026-10-30 21:14).\n"
-                    + $"Download 37 files to this {device}? Your current saves are copied to a backup first.",
+                view.ShowCloudChoice(PreviewComparison, CloudSaveImportFlow.Question(PreviewComparison, 2, 0,
+                    PreviewComparison.CloudNewest!.Value, PreviewComparison.CloudFiles - PreviewComparison.Same, PreviewComparison.Same),
                     "Download my Steam Cloud saves", $"Keep the saves on this {device}");
                 break;
             case "cloudsend":
-                view.ShowCloudChoice(PreviewComparison, CloudSaveSendFlow.Question(PreviewComparison, dryRun: false), CloudSaveSendFlow.ConfirmLabel, CloudSaveSendFlow.DeclineLabel);
+                view.ShowCloudChoice(PreviewComparison, CloudSaveSendFlow.Question(PreviewComparison, dryRun: false), CloudSaveSendFlow.ConfirmLabel, CloudSaveSendFlow.DeclineLabel, SaveSetKind.Standard);
                 break;
             case "cloudsenddry":
-                view.ShowCloudChoice(PreviewComparison, CloudSaveSendFlow.Question(PreviewComparison, dryRun: true), CloudSaveSendFlow.ConfirmLabel, CloudSaveSendFlow.DeclineLabel);
+                view.ShowCloudChoice(PreviewComparison, CloudSaveSendFlow.Question(PreviewComparison, dryRun: true, SaveSetKind.Modded),
+                    CloudSaveSendFlow.ConfirmLabel, CloudSaveSendFlow.DeclineLabel, SaveSetKind.Modded);
                 break;
             case "cloudsent":
                 view.SetNotice(CloudSaveSendFlow.SentNotice(new Steam.Cloud.CloudSendResult(4, 0, 1), backedUp: 3));

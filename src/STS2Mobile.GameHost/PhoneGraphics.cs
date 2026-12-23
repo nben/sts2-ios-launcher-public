@@ -10,10 +10,10 @@ using STS2Mobile.Platform;
 namespace STS2Mobile.GameHost;
 
 /// <summary>
-/// The phone's battery and heat choices: keeps them (<see cref="PhoneGraphicsSettings"/>), applies the
-/// frame cap they ask for, and shows them in the game's own Graphics settings tab in place of the
-/// desktop-only window rows. The render resolution is applied by native code at launch
-/// (<c>native/power_state.mm</c>). A failure here leaves the game as it was.
+/// The phone's settings in the game's own Graphics tab, in place of the desktop-only window rows: orientation, Screen Fit,
+/// haptics, and the battery and heat choices (kept in <see cref="PhoneGraphicsSettings"/>), with the frame cap they ask for.
+/// The render resolution is applied by native code at launch (<c>native/power_state.mm</c>). It also holds the orientation
+/// layout and the touch helpers that run each frame. A failure here leaves the game as it was.
 /// </summary>
 public sealed partial class PhoneGraphics : Node
 {
@@ -89,6 +89,7 @@ public sealed partial class PhoneGraphics : Node
     private void Detach()
     {
         _portraitLayout.Detach();
+        RenderingServer.FramePreDraw -= _hoverTips.CaptureEndTurnOverlap;
         _touchCards.Detach();
         _cardRewardChoice.TouchPressed -= _touchScroll.OnRewardPressed;
         _choiceConfirm.TouchPressed -= _touchScroll.OnRewardPressed;
@@ -186,6 +187,7 @@ public sealed partial class PhoneGraphics : Node
             if (_settings != previous) GD.Print("Phone graphics: ", _settings.Describe(_appliedFactor));
             _gameRunning = true;
             _portraitLayout.Attach(GetTree(), _settings.StartInPortrait);
+            RenderingServer.FramePreDraw += _hoverTips.CaptureEndTurnOverlap;
             _portraitLayout.SyncLandscapeCanvas();
             _portraitLayout.ApplyImmediate();
             SyncTouchHelpers(SafeAreaCanvas.IsPortrait);
@@ -291,7 +293,7 @@ public sealed partial class PhoneGraphics : Node
             popup.GetViewport().SetInputAsHandled();
             return;
         }
-        _touchCards.OnInput(GetViewport(), input);
+        _touchCards.OnInput(GetViewport(), input, _hoverTips);
     }
 
     private void AddRows(NSettingsScreen screen)
@@ -304,11 +306,12 @@ public sealed partial class PhoneGraphics : Node
             {
                 if (content.GetNodeOrNull<CanvasItem>(name) is not { } row) continue;
                 row.Visible = false;
-                // A row's dropdown is drawn by the panel over the row while the row's anchor is shown, so hiding
-                // only the row would leave it over the first row shown.
                 foreach (Node child in row.GetChildren())
                     if (child is CanvasItem anchor && child.GetType().Name == "NDropdownPositioner") anchor.Visible = false;
             }
+            // The dropdowns are siblings of the list. A hidden anchor can still position one over FPS Limit.
+            foreach (string name in new[] { "DisplayDropdown", "ResolutionDropdown", "AspectRatioDropdown" })
+                if (panel.GetNodeOrNull<Control>(name) is { } dropdown) dropdown.Visible = false;
             var template = content.GetNode<Control>("Msaa");
             var divider = content.GetNode<Control>("Line6");
             int index = divider.GetIndex() + 1;
@@ -361,7 +364,12 @@ public sealed partial class PhoneGraphics : Node
                 () => _settings.CoolDownWhenHot ? 1 : 0, choice => Store(_settings with { CoolDownWhenHot = choice == 1 }), out _, out _, out _);
             RefreshOrientationRows();
             _portraitLayout.ApplyImmediate();
-            // The panel sizes its scroll area and builds controller navigation in its own _Ready.
+            // Wrapped subtitles can start one character wide before the first container layout.
+            content.MinimumSizeChanged += () =>
+            {
+                if (panel.IsInsideTree() && !SafeAreaCanvas.IsPortrait && LandscapeSafeArea.Measure(panel.GetWindow()).IsDesktopSized)
+                    panel.CallDeferred(NSettingsPanel.MethodName.RefreshSize);
+            };
             panel.Call(NSettingsPanel.MethodName.RefreshSize);
             panel.Call(NSettingsPanel.MethodName.UpdateNavigation);
         }

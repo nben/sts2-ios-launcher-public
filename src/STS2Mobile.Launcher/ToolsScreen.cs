@@ -34,19 +34,20 @@ public static class ToolsScreen
     public static string ShaderCacheCleared(string freedSize) =>
         $"Shader cache cleared. Freed {freedSize}. Close and reopen the app to prepare effects for the installed game.";
 
-    private const string What = "Unlock all marks every card, relic, potion, monster, event and act as discovered, reveals every epoch on the timeline and opens every ascension, as the game's own unlock all command does. It changes the save profile the game opens with; with mods on, that is the game's separate saves for mods. Runs in progress are kept.";
+    private const string What = "Unlock all changes the profile you start the game with. With mods on, it changes your separate Modded saves. You keep runs in progress.\n\n"
+        + "The game's unlock all command marks every card, relic, potion, monster, event and act as discovered. It reveals every epoch on the timeline and opens every ascension.";
 
     /// <summary>Send is the one way the unlocks reach another device's game.</summary>
-    public const string CloudWarning = "If you play on a computer too and want to keep its progress, do not press Send to Steam Cloud after this: Send would replace the saves in Steam Cloud with these.";
+    public const string CloudWarning = "To keep your computer's progress, do not press Send to Steam Cloud after this. Sending replaces the saves in Steam Cloud with these.";
 
     public static string QuestionFor(string device = "iPhone") =>
-        $"Unlock everything when the game starts next?\nYour saves are copied to a backup on this {device} first. The game cannot undo Unlock all, and your progress in Steam Cloud stays as it is unless you press Send.\n" + CloudWarning;
+        $"Unlock everything the next time the game starts?\n\nThe game cannot undo Unlock all. The app backs up your saves on this {device} first.\n\nSteam Cloud stays as it is unless you press Send. " + CloudWarning;
 
     public static string Status(UnlockAllState state, string device = "iPhone") => state switch
     {
-        UnlockAllState.Queued => "Unlock all is queued: the game applies it when it starts next, before its main menu. Your saves were backed up first. Cancel it here to play without it.\n" + CloudWarning,
-        UnlockAllState.Unavailable => What + $"\nThe game version on this {device} does not have the unlock all command this app runs, so Unlock all is not offered.",
-        _ => What + $"\nYour saves are copied to a backup on this {device} first.\n" + CloudWarning,
+        UnlockAllState.Queued => "The game will apply Unlock all before the main menu next time it starts. Cancel it here to play without it.\n\n" + CloudWarning,
+        UnlockAllState.Unavailable => $"The app can't run Unlock all with the game version on this {device}.\n\n" + What,
+        _ => What + $"\n\nThe app backs up your saves on this {device} first.\n\n" + CloudWarning,
     };
 
     /// <summary>The home screen row's value.</summary>
@@ -58,7 +59,7 @@ public static class ToolsScreen
     public static Notice NotQueued(Exception error) => Notice.Failure("Unlock all not queued",
         "Your saves could not be backed up, or Unlock all could not be noted for the next start (" + error.GetType().Name + "). Nothing was changed.");
 
-    public static readonly Notice Cancelled = Notice.Success("Unlock all cancelled", "The game starts without it. The backup of your saves is kept.");
+    public static readonly Notice Cancelled = Notice.Success("Unlock all cancelled", "The game starts without it. Cancelling does not delete backups.");
 
     public static readonly Notice NotCancelled = Notice.Failure("Unlock all still queued", "It could not be cancelled. Try again.");
 }

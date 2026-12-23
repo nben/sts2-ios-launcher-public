@@ -9,6 +9,11 @@ namespace STS2Mobile.GameHost;
 
 internal static partial class PortraitProof
 {
+    private static int CoveredHealthBars(SceneTree tree, Rect2 card) =>
+        Descendants(tree.Root).OfType<Control>().Where(c => c.GetType().Name == "NHealthBar" && c.IsVisibleInTree())
+            .Count(bar => CanvasRectOf(bar.GetNode<Control>("%HpBarContainer")).Intersects(card) ||
+                (bar.GetNodeOrNull<Control>("BlockContainer") is { Visible: true } block && CanvasRectOf(block).Intersects(card)));
+
     /// <summary>
     /// A card raised by a tap in the landscape tucked hand, with five and eight cards: Bash's rules read at 11 points, the
     /// enemies' intents stay uncovered, a tap on its neighbour moves the raise, and a stage tap lowers it with no energy spent.
@@ -33,7 +38,8 @@ internal static partial class PortraitProof
         float RulesPoints(Control holder)
         {
             var rules = ((Control)Prop(holder, "CardNode")!).GetNode<RichTextLabel>("%DescriptionLabel");
-            return rules.GetThemeFontSize("normal_font_size") * Math.Abs(rules.GetGlobalTransformWithCanvas().Scale.Y) * 375f / 1080f;
+            return rules.GetThemeFontSize("normal_font_size") * Math.Abs(rules.GetGlobalTransformWithCanvas().Scale.Y) /
+                LandscapeSafeArea.Measure(tree.Root).EffectiveUnitsPerPoint;
         }
         async Task<string> Raise(string step, Control holder, int energy)
         {
@@ -42,10 +48,11 @@ internal static partial class PortraitProof
             Rect2 card = CardRect(holder);
             List<Rect2> intents = Intents();
             int covered = intents.Count(i => card.Intersects(i));
+            int coveredBars = CoveredHealthBars(tree, card);
             float points = RulesPoints(holder);
             await Check(step, PhoneTouchCards.RaisedHolder == holder && points >= 11f && intents.Count > 0 && covered == 0 &&
-                EnergyOf(player) == energy,
-                $"card={CardName(holder)} rules={points:F1}pt rect=[{card.Position.X:F0},{card.Position.Y:F0} {card.Size.X:F0}x{card.Size.Y:F0}] intents={intents.Count} covered={covered} energy={EnergyOf(player)}");
+                coveredBars == 0 && EnergyOf(player) == energy,
+                $"card={CardName(holder)} rules={points:F1}pt rect=[{card.Position.X:F0},{card.Position.Y:F0} {card.Size.X:F0}x{card.Size.Y:F0}] intents={intents.Count} covered={covered} covered-bars={coveredBars} energy={EnergyOf(player)}");
             return CardName(holder);
         }
 

@@ -101,8 +101,6 @@ public sealed class CloudClient : IDisposable
         return files;
     }
 
-    public Task<byte[]> DownloadAsync(string cloudName) => DownloadAsync(cloudName, CancellationToken.None);
-
     public Task<byte[]> DownloadAsync(string cloudName, CancellationToken cancellationToken)
     {
         string wireName = cloudName.StartsWith("user://", StringComparison.Ordinal) ? Canonicalize(cloudName) : cloudName;

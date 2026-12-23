@@ -132,6 +132,7 @@ internal static partial class PortraitProof
         if (GetLivingEnemyNodes(tree) is { Count: > 0 } aimEnemies)
         {
             string beforeAim = State();
+            var values = IntentReadouts(tree);
             int hpBeforeAim = CreatureHp(aimEnemies[0]);
             Control strike = HandHolders(tree)[0];
             Vector2 slot = strike.GetGlobalTransformWithCanvas().Origin;
@@ -155,7 +156,7 @@ internal static partial class PortraitProof
             }
             await WaitFramesAsync(tree, 20);
             string aim = await DrawnLiftAsync(tree, landscape ? over : slot, followsFinger: false);
-            await TouchStepAsync(tree, "touch-aiming", $"card={CardId(strike)} targeting={IsTargeting()} {aim} {State()}", results);
+            await TouchStepAsync(tree, "touch-aiming", $"card={CardId(strike)} targeting={IsTargeting()} {aim} {State()} {CheckAimReadouts(tree, values)}", results);
             for (int s = 1; s <= 10; s++)
             {
                 SendTouchDrag(tree, over.Lerp(from, s / 10f), over.Lerp(from, (s - 1) / 10f));
@@ -163,6 +164,7 @@ internal static partial class PortraitProof
             }
             SendTouch(tree, from, pressed: false);
             await WaitFramesAsync(tree, 30);
+            CheckReadoutsRestored(values);
             await TouchStepAsync(tree, "touch-aim-cancel", $"before=[{beforeAim}] after=[{State()}] hp={hpBeforeAim}->{CreatureHp(aimEnemies[0])}", results);
         }
 
@@ -322,9 +324,15 @@ internal static partial class PortraitProof
             await WaitFramesAsync(tree, 10);
         }
         SendMouseMotion(tree.Root.GetFinalTransform() * aboveCards, Vector2.Zero, leftMask: false);
+        if (FullInspectOpen(game))
+        {
+            await TapAsync(tree, backdrop);
+            await WaitFramesAsync(tree, 30);
+        }
         Call(overlays, "Clear");
         await WaitFramesAsync(tree, 20);
 
+        if (landscape) await CheckStatusTipAsync(tree, player, results);
         GD.Print("Touch proof results: " + string.Join("; ", results));
     }
 
@@ -350,8 +358,10 @@ internal static partial class PortraitProof
         Control holder = holders[Math.Clamp(cardIndex, 0, holders.Count - 1)];
         string card = CardId(holder);
         Vector2 start = PointOnCard(holder, 0.12f, fy);
+        var values = IntentReadouts(tree);
         await DragAsync(tree, start, target, steps: 14, holdFrames: 8);
         await WaitFramesAsync(tree, 70);
+        CheckReadoutsRestored(values);
         int hpAfter = CreatureHp(enemy);
         int handAfter = HandHolders(tree).Count;
         bool played = handAfter == handBefore - 1 && hpAfter < hpBefore;

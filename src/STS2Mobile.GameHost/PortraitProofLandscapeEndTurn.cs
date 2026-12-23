@@ -48,7 +48,9 @@ internal static partial class PortraitProof
                 Rect2 drawn = endTurn != null ? CanvasRectOf(endTurn) : default;
                 Rect2 touch = endTurn != null ? TouchRectOf(endTurn) : default;
                 var covered = new List<string>();
-                int enemies = 0, bars = 0, intents = 0;
+                int enemies = 0, intents = 0;
+                var bars = new List<Rect2>();
+                Rect2 bounds = ScreenBounds(tree).Grow(1f);
                 float nearest = float.MaxValue;
                 foreach (Control enemy in GetLivingEnemyNodes(tree))
                 {
@@ -63,7 +65,7 @@ internal static partial class PortraitProof
                         .Select(c => ("intent", CanvasRectOf(c))));
                     foreach ((string kind, Rect2 rect) in parts.Where(p => p.Rect.HasArea()))
                     {
-                        if (kind == "hp") bars++; else intents++;
+                        if (kind == "hp") bars.Add(rect); else intents++;
                         float gap = Gap(touch, rect);
                         nearest = Math.Min(nearest, gap);
                         if (gap < Clearance)
@@ -72,10 +74,12 @@ internal static partial class PortraitProof
                 }
 
                 string step = $"end-turn-{fit}-{fight}-{hand.Length}";
-                bool passed = endTurn != null && bars == enemies && covered.Count == 0;
+                bool visible = enemies > 0 && bars.Count == enemies && bars.All(r => bounds.Encloses(r)) && Separate(bars);
+                bool passed = endTurn != null && visible && covered.Count == 0;
                 if (!passed) failures.Add(step);
                 await TouchStepAsync(tree, step,
-                    $"passed={passed} fit={SafeAreaCanvas.ScreenFit} endTurn={R(drawn)} touch={R(touch)} nearest={nearest:F0} enemies={enemies} bars={bars} intents={intents} covered=[{string.Join(" ", covered)}]",
+                    $"passed={passed} fit={SafeAreaCanvas.ScreenFit} endTurn={R(drawn)} touch={R(touch)} nearest={nearest:F0} enemies={enemies} bars={bars.Count} intents={intents} visible={visible} " +
+                    $"hp=[{string.Join(", ", bars.Select(R))}] covered=[{string.Join(" ", covered)}]",
                     results);
             }
         }

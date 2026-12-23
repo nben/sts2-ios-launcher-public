@@ -36,6 +36,7 @@ internal sealed class PhoneCardRewardChoice
         public Control? Choose;
         public bool AllowMouseHover;
         public bool PressSeen;
+        public bool TipPressed;
     }
 
     /// <summary>Leaves landscape alone: drops outlines, clears selections and removes the Choose button.</summary>
@@ -142,17 +143,34 @@ internal sealed class PhoneCardRewardChoice
     public void OnWindowInput(InputEvent input)
     {
         if (_failed || !SafeAreaCanvas.IsPortrait || _screens.Count == 0) return;
-        if (input is InputEventMouseMotion or InputEventMouseButton && input.Device != InputEvent.DeviceIdEmulation)
+        if (input.Device != InputEvent.DeviceIdEmulation &&
+            (input is InputEventMouseButton || input is InputEventMouseMotion motion && motion.Relative != Vector2.Zero))
         {
             foreach (ScreenState state in _screens.Values) state.AllowMouseHover = true;
         }
-        else if (input is InputEventScreenTouch { Pressed: true })
+        if (input is InputEventScreenTouch { Pressed: true })
         {
             foreach (ScreenState state in _screens.Values)
                 if (state.Selected < 0) state.AllowMouseHover = false;
         }
-        if (input is InputEventScreenTouch { Pressed: true } or InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
-            foreach (ScreenState state in _screens.Values) state.PressSeen = true;
+        // A holder receives MousePressed before the matching screen touch can reach the window.
+        if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left } mouse)
+        {
+            foreach (ScreenState state in _screens.Values)
+            {
+                state.TipPressed = mouse.Device == InputEvent.DeviceIdEmulation && PressedTip(state.SelectedHolder, mouse.Position);
+                state.PressSeen = !state.TipPressed;
+            }
+        }
+    }
+
+    private static bool PressedTip(ulong holderId, Vector2 position)
+    {
+        if (holderId == 0 || GodotObject.InstanceFromId(holderId) is not Control holder || !holder.IsInsideTree()) return false;
+        Vector2 point = holder.GetWindow().GetFinalTransform().AffineInverse() * position;
+        foreach (Rect2 tip in PhoneChoiceConfirm.VisibleTipRects(holderId))
+            if (tip.HasPoint(point)) return true;
+        return false;
     }
 
     public void OnProcessFrame()
@@ -284,7 +302,7 @@ internal sealed class PhoneCardRewardChoice
 
     private void UnwireHitbox(ulong hitboxId, ulong holderId)
     {
-        PhoneTouchStyle.RemoveOutline(GodotObject.InstanceFromId(holderId) as Node);
+        PhoneTouchStyle.RemoveOutline(GodotObject.InstanceFromId(holderId) as Node, exiting: true);
         if (!_wiredHitboxes.Remove(hitboxId, out Callable onPressed)) return;
         if (GodotObject.InstanceFromId(hitboxId) is Control hitbox && GodotObject.IsInstanceValid(hitbox) &&
             hitbox.IsConnected("MousePressed", onPressed))
@@ -297,7 +315,7 @@ internal sealed class PhoneCardRewardChoice
             e.Device != InputEvent.DeviceIdEmulation || !GodotObject.IsInstanceValid(row)) return;
         if (GodotObject.InstanceFromId(holderId) is not Control pressedHolder || !GodotObject.IsInstanceValid(pressedHolder)) return;
         _currentPressedAction!.SetValue(pressedHolder, null);
-        if (!_screens.TryGetValue(screenId, out ScreenState? state)) return;
+        if (!_screens.TryGetValue(screenId, out ScreenState? state) || state.TipPressed) return;
         if (GodotObject.InstanceFromId(screenId) is not Control screen || !GodotObject.IsInstanceValid(screen)) return;
         if (!AwaitingChoice(screen) || !IsHolderClickable(pressedHolder)) return;
         TouchPressed?.Invoke(holderId);

@@ -22,6 +22,7 @@ internal static partial class PortraitSubmenuLayout
     private const string Ns = "MegaCrit.Sts2.Core.Nodes.Screens.";
     public const string CustomRunTypeName = Ns + "CustomRun.NCustomRunScreen";
     public const string DailyRunTypeName = Ns + "DailyRun.NDailyRunScreen";
+    public const string MultiplayerTypeName = Ns + "MainMenu.NMultiplayerSubmenu";
 
     /// <summary>
     /// The design widths: 900 draws the custom and daily runs at 1.2 (the width fit alone would draw them at 0.78 and 0.82), so their
@@ -31,6 +32,7 @@ internal static partial class PortraitSubmenuLayout
     public static readonly Dictionary<string, float> DesignWidths = new(StringComparer.Ordinal)
     {
         [PortraitMenuLayout.SingleplayerTypeName] = 900f,
+        [PortraitMenuLayout.MultiplayerHostTypeName] = 900f,
         [CustomRunTypeName] = 900f,
         [DailyRunTypeName] = 900f,
         [RunHistoryTypeName] = RunHistoryDesignWidth,
@@ -53,6 +55,25 @@ internal static partial class PortraitSubmenuLayout
     private const float CornerButtonsTop = 354f;
     private const float Gap = 16f;
 
+    internal static void LayoutInputBindings(Control panel)
+    {
+        if (panel.GetNodeOrNull<Control>("VBoxContainer") is not { } entries) return;
+        float scale = Math.Max(0.1f, panel.Scale.Y);
+        int font = (int)MathF.Ceiling(32f / scale);
+        foreach (Node node in entries.GetChildren())
+        {
+            if (node is not Control row || (row.GetType().Name != "NInputSettingsEntry" && row.Name != "Header")) continue;
+            float height = row.Name == "Header" ? 100f : MathF.Ceiling(PortraitBands.MinTarget / scale);
+            SetKept(row, "custom_minimum_size", new Vector2(row.CustomMinimumSize.X, height));
+            foreach (Label label in row.FindChildren("*", "Label", recursive: true, owned: false).OfType<Label>())
+            {
+                SetKept(label, "autowrap_mode", (int)TextServer.AutowrapMode.WordSmart);
+                SetKept(label, "MaxFontSize", font);
+                SetKept(label, "theme_override_font_sizes/font_size", font);
+            }
+        }
+    }
+
     public static void Apply(Control screen, string typeName, Action<Control> capture)
     {
         float width = screen.Size.X;
@@ -60,7 +81,15 @@ internal static partial class PortraitSubmenuLayout
         if (width < 100f || height < 100f) return;
         switch (typeName)
         {
-            case PortraitMenuLayout.SingleplayerTypeName: LayoutSingleplayer(screen, width, height, capture); break;
+            case PortraitMenuLayout.SingleplayerTypeName:
+            case PortraitMenuLayout.MultiplayerHostTypeName: LayoutModeChooser(screen, width, height, capture); break;
+            case MultiplayerTypeName:
+                Node parent = screen.GetNodeOrNull<Node>("ButtonContainer") ?? screen;
+                foreach (Node button in parent.GetChildren())
+                    if (button.GetNodeOrNull<RichTextLabel>("Description") is { } description)
+                        SetRichTextSize(description, 32);
+                break;
+            case PortraitMenuLayout.DreadTypeName: LayoutDread(screen, width, height, capture); return;
             case CustomRunTypeName: LayoutCustomRun(screen, width, height, capture); break;
             case DailyRunTypeName: LayoutDailyRun(screen, width, height, capture); break;
             case RunHistoryTypeName: LayoutRunHistory(screen, width, height, capture); break;
@@ -68,6 +97,8 @@ internal static partial class PortraitSubmenuLayout
             case StatsTypeName: LayoutStats(screen, width, height, capture); break;
             case CardLibraryTypeName: LayoutCardLibrary(screen, height, capture); break;
             case CompendiumTypeName: LayoutCompendium(screen, width, height, capture); break;
+            case RelicCollectionTypeName: LayoutCollection(screen, true, capture); break;
+            case PotionLabTypeName: LayoutCollection(screen, false, capture); break;
             case PatchNotesTypeName: LayoutPatchNotes(screen, width, height, capture); break;
             case BestiaryTypeName: LayoutBestiary(screen, width, height, capture); break;
             case TimelineTypeName: LayoutTimeline(screen, width, capture); break;
@@ -78,6 +109,93 @@ internal static partial class PortraitSubmenuLayout
         KeepCornerButtons(screen);
     }
 
+    private static void LayoutDread(Control screen, float width, float height, Action<Control> capture)
+    {
+        ShiftCharacterArt(screen.GetNodeOrNull<Control>("%StaticBg"));
+        ShiftCharacterArt(screen.GetNodeOrNull<Control>("%AnimatedBg"));
+        float characterTop = height - 209f;
+        if (screen.GetNodeOrNull<Control>("CharSelectButtons/ButtonContainer") is { } row &&
+            row.GetParent() is Control holder && row.Size.X > 1f)
+        {
+            capture(row);
+            float scale = Math.Min(1.44f, (width - 64f) / row.Size.X);
+            row.PivotOffset = new Vector2(row.Size.X * 0.5f, row.Size.Y);
+            row.Scale = Vector2.One * scale;
+            row.Position = new Vector2(row.Position.X, holder.Size.Y - 16f - row.Size.Y);
+            characterTop = height - 16f - row.Size.Y * scale;
+        }
+        PortraitMenuLayout.LayoutDread(screen, new Rect2(Vector2.Zero, screen.Size), characterTop, capture);
+        float cornerTop = characterTop - 144f;
+        KeepCornerButtons(screen, cornerTop);
+        GrowModeTarget(screen.GetNodeOrNull<Control>("ConfirmButton"));
+        if (screen.GetNodeOrNull<Control>("BackButton") is not { } back ||
+            back.GetType().GetProperty("IsEnabled")?.GetValue(back) is not true) return;
+        if (Get<Tween>(back, "_moveTween") is Tween tween && tween.IsValid() && tween.IsRunning()) return;
+        capture(back);
+        back.Position = new Vector2(back.Position.X, cornerTop);
+    }
+
+    internal static void ShiftCharacterArt(Control? art, float shiftY = 0f)
+    {
+        // Restoring a full snapshot would overwrite the scale the game sets when the window rotates.
+        if (art == null) return;
+        if (!OriginalProperties.ContainsKey((art.GetInstanceId(), "offset_left")))
+        {
+            SetKept(art, "offset_left", art.OffsetLeft + PortraitMenuLayout.ArtShiftX);
+            SetKept(art, "offset_right", art.OffsetRight + PortraitMenuLayout.ArtShiftX);
+        }
+        if (shiftY == 0f) return;
+        Shift("offset_top", shiftY);
+        Shift("offset_bottom", shiftY);
+
+        void Shift(string property, float delta)
+        {
+            float start = OriginalProperties.TryGetValue((art.GetInstanceId(), property), out Variant original)
+                ? original.AsSingle() : art.Get(property).AsSingle();
+            SetKept(art, property, start + delta);
+        }
+    }
+
+    internal static void SetRichTextSize(RichTextLabel label, int size)
+    {
+        SetKept(label, "AutoSizeEnabled", false);
+        foreach (string font in LandscapeSafeArea.RichFontSizeNames)
+            SetKept(label, "theme_override_font_sizes/" + font, size);
+    }
+
+    internal static void GrowCharacterTargets(Control screen)
+    {
+        GrowModeTarget(screen.GetNodeOrNull<Control>("ConfirmButton"));
+        if (screen.GetNodeOrNull<Control>("%AscensionPanel") is not { } panel ||
+            panel.GetNodeOrNull<Control>("HBoxContainer") is not { } arrows) return;
+        GrowModeTarget(arrows.GetNodeOrNull<Control>("LeftArrowContainer/LeftArrow"), growLeft: 0f);
+        GrowModeTarget(arrows.GetNodeOrNull<Control>("RightArrowContainer/RightArrow"), growLeft: 1f);
+        if (arrows.GetNodeOrNull<RichTextLabel>("AscensionDescription/Description") is not { } label) return;
+        bool custom = screen.GetType().FullName == CustomRunTypeName;
+        SetRichTextSize(label, custom ? 28 : 32);
+        if (!custom)
+        {
+            // The longest Ascension description wraps to three lines including its title.
+            SetKept(label, "offset_top", -24f);
+            SetKept(panel.GetNodeOrNull<Control>("Background"), "offset_top", -76.5f);
+        }
+    }
+
+    private static readonly HashSet<ulong> ModeHitTargets = new();
+
+    private static void GrowModeTarget(Control? target, float growLeft = 0.5f)
+    {
+        if (target == null || ModeHitTargets.Contains(target.GetInstanceId()) || !target.IsVisibleInTree() ||
+            target.Size.X < 1f || target.Size.Y < 1f) return;
+        Vector2 scale = target.GetGlobalTransformWithCanvas().Scale.Abs();
+        if (scale.X < 0.01f || scale.Y < 0.01f) return;
+        ModeHitTargets.Add(target.GetInstanceId());
+        float x = Math.Max(0f, PortraitBands.MinTarget / scale.X - target.Size.X);
+        float y = Math.Max(0f, PortraitBands.MinTarget / scale.Y - target.Size.Y) * 0.5f;
+        // The ascension arrows share a row with Back and Confirm on the outside.
+        PhoneHitArea.Grow(target, x * growLeft, y, x * (1f - growLeft), y);
+    }
+
     /// <summary>
     /// The custom run: the title, the mode and seed, the ascension and the characters (the desktop's left half) above the
     /// modifiers (its right half), whose list scrolls down to the corner buttons.
@@ -85,7 +203,11 @@ internal static partial class PortraitSubmenuLayout
     private static void LayoutCustomRun(Control screen, float w, float h, Action<Control> capture)
     {
         Fill(screen.GetNodeOrNull<Control>("LeftContainer"), w, h, capture);
-        Fill(screen.GetNodeOrNull<Control>("RightContainer"), w, h, capture);
+        var right = screen.GetNodeOrNull<Control>("RightContainer");
+        Fill(right, w, h, capture);
+        // The modifier pane spans the screen and would intercept taps on the character and difficulty controls.
+        SetKept(right, "mouse_filter", (int)Control.MouseFilterEnum.Ignore);
+        float target = MathF.Ceiling(PortraitBands.MinTarget / screen.Scale.Y);
 
         float y = 0f;
         Place(screen.GetNodeOrNull<Control>("LeftContainer/CustomModeTitle"), 32f, y, w - 64f, 120f, capture);
@@ -98,30 +220,85 @@ internal static partial class PortraitSubmenuLayout
         if (screen.GetNodeOrNull<Control>("LeftContainer/HBoxContainer") is { } modeAndSeed)
         {
             float rowLeft = (w - 700f) / 2f;
-            Place(modeAndSeed, rowLeft, y, 700f, 64f, capture);
-            Place(screen.GetNodeOrNull<Control>("LeftContainer/GameModeDropdown"), rowLeft + 10f, y + 1f, 320f, 64f, capture);
+            float rowTop = y + (target - 64f) / 2f;
+            Place(modeAndSeed, rowLeft, rowTop, 700f, 64f, capture);
+            if (screen.GetNodeOrNull<Control>("LeftContainer/GameModeDropdown") is { } dropdown)
+            {
+                GrowModeTarget(dropdown);
+                LayoutCustomModes(dropdown, target, capture, label => SetKept(label, "theme_override_font_sizes/font_size", 28));
+            }
+            y += target + Gap;
         }
         else
         {
             Place(screen.GetNodeOrNull<Control>("LeftContainer/SeedContainer"), (w - 438f) / 2f, y, 438f, 64f, capture);
+            y += 64f + Gap;
         }
-        y += 64f + Gap;
         if (screen.GetNodeOrNull<Control>("LeftContainer/AscensionPanel") is { Visible: true } ascension)
         {
             Place(ascension, (w - 634f) / 2f, y, 634f, 117f, capture);
+            GrowCharacterTargets(screen);
             y += 117f + Gap;
         }
         // The character buttons hang from a 40 unit anchor: 218 units left of it to 257 right, 169 to 15 units above it.
         Place(screen.GetNodeOrNull<Control>("LeftContainer/CharSelectButtons"), w / 2f - 20f, y + 169f, 40f, 40f, capture);
+        if (screen.GetNodeOrNull<Control>("LeftContainer/CharSelectButtons/ButtonContainer") is { } characters)
+            foreach (Node child in characters.GetChildren())
+                if (child is Control button && button.GetType().Name == "NCharacterSelectButton") GrowModeTarget(button);
         y += 154f + 2f * Gap;
 
-        Place(screen.GetNodeOrNull<Control>("RightContainer/HBoxContainer"), 24f, y, w - 48f, 51f, capture);
-        y += 55f;
-        // The list's scrollbar stands at its right edge: 48 units, kept inside the screen.
+        var header = screen.GetNodeOrNull<Control>("RightContainer/HBoxContainer");
+        Place(header, 24f, y + (target - 51f) / 2f, w - 48f, 51f, capture);
+        var randomize = header?.GetNodeOrNull<Control>("CustomRunRandomizeButton");
+        GrowModeTarget(randomize);
+        if (randomize?.GetNodeOrNull<RichTextLabel>("Label") is { } caption) SetRichTextSize(caption, 28);
+        y += target + Gap;
         float contentBottom = PlaceRunDisclaimer(screen, w, h, capture);
+        // The list's scrollbar stands at its right edge: 48 units, kept inside the screen.
         Place(screen.GetNodeOrNull<Control>("RightContainer/ModifiersList"), 16f, y, w - 64f, Math.Max(1f, contentBottom - y), capture);
+        // Scrolled-out rows would intercept taps on the controls above the list.
+        SetKept(screen.GetNodeOrNull<Control>("RightContainer/ModifiersList/ScrollContainer/Mask"), "clip_contents", true);
+        LayoutModifierRows(screen, target, capture, label => SetRichTextSize(label, 28));
 
         Place(screen.GetNodeOrNull<Control>("ReadyAndWaitingPanel"), (w - 736f) / 2f, h * 0.4f, 736f, 122f, capture);
+    }
+
+    internal static void LayoutCustomModes(Control dropdown, float height, Action<Control> capture, Action<Label> enlarge)
+    {
+        if (dropdown.GetNodeOrNull<Control>("%DropdownContainer") is not { } panel || !panel.IsVisibleInTree()) return;
+        // The trigger's padding reaches into the first option. Keep the open list in front of it.
+        if (dropdown.GetNodeOrNull<Control>(PhoneHitArea.NodeName) is { } pad && pad.GetIndex() > 0)
+            dropdown.MoveChild(pad, 0);
+        bool resized = false;
+        foreach (Node child in panel.GetNode("VBoxContainer").GetChildren())
+        {
+            if (child is not Control item || item.GetType().Name != "NCustomGameModeDropdownItem" ||
+                item.CustomMinimumSize.Y == height) continue;
+            capture(panel);
+            capture(item);
+            item.CustomMinimumSize = new Vector2(item.CustomMinimumSize.X, height);
+            item.Size = new Vector2(item.Size.X, height);
+            enlarge(item.GetNode<Label>("Label"));
+            resized = true;
+        }
+        if (resized) panel.Call("RefreshLayout");
+    }
+
+    internal static void LayoutModifierRows(Control screen, float height, Action<Control> capture, Action<RichTextLabel> enlarge)
+    {
+        if (screen.GetNodeOrNull<Control>("RightContainer/ModifiersList/ScrollContainer/Mask/Content") is not { } rows) return;
+        foreach (Node child in rows.GetChildren())
+        {
+            if (child is not Control row || row.GetType().Name != "NRunModifierTickbox" || row.CustomMinimumSize.Y == height) continue;
+            capture(row);
+            row.CustomMinimumSize = new Vector2(row.CustomMinimumSize.X, height);
+            if (row.GetNodeOrNull<Control>("HBoxContainer/TickboxVisuals") is { } tick)
+            {
+                capture(tick);
+                tick.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
+            }
+            if (row.GetNodeOrNull<RichTextLabel>("HBoxContainer/Description") is { } label) enlarge(label);
+        }
     }
 
     /// <summary>
@@ -181,17 +358,19 @@ internal static partial class PortraitSubmenuLayout
     /// out of sight (the custom run's Unready) waits its whole width past the edge: the game's 220 units are less than
     /// its width on a screen drawn larger.
     /// </summary>
-    private static void KeepCornerButtons(Control screen)
+    private static void KeepCornerButtons(Control screen, float? top = null)
     {
         if (screen.GetNodeOrNull<Control>("ConfirmButton") is { } confirm && Get<Vector2>(confirm, "_posOffset") is Vector2 offset)
         {
             Vector2 show = screen.Size - offset;
             show.X = Math.Min(show.X, screen.Size.X - confirm.Size.X);
+            if (top.HasValue) show.Y = top.Value;
             SetPlaces(confirm, show, show + new Vector2(180f, 0f));
         }
         if (screen.GetNodeOrNull<Control>("UnreadyButton") is { } unready && Get<Vector2>(unready, "_posOffset") is Vector2 backOffset)
         {
             var show = new Vector2(-backOffset.X, screen.Size.Y - backOffset.Y);
+            if (top.HasValue) show.Y = top.Value;
             SetPlaces(unready, show, new Vector2(Math.Min(show.X - 180f, -unready.Size.X - 20f), show.Y));
         }
     }
@@ -332,6 +511,10 @@ internal static partial class PortraitSubmenuLayout
 
     public static void RestoreLandscape()
     {
+        foreach (ulong id in ModeHitTargets)
+            if (GodotObject.InstanceFromId(id) is Control target && GodotObject.IsInstanceValid(target))
+                PhoneHitArea.Remove(target);
+        ModeHitTargets.Clear();
         // Parents first, in reverse, so every child lands at its own index again.
         for (int i = OriginalParents.Count - 1; i >= 0; i--)
         {
@@ -360,6 +543,7 @@ internal static partial class PortraitSubmenuLayout
     /// <summary>Forgets kept values of nodes that are gone (a screen closed and freed).</summary>
     public static void PruneDead()
     {
+        ModeHitTargets.RemoveWhere(id => !GodotObject.IsInstanceIdValid(id));
         foreach (var key in OriginalProperties.Keys.Where(k => !GodotObject.IsInstanceIdValid(k.Id)).ToList()) OriginalProperties.Remove(key);
         OriginalParents.RemoveAll(entry => !GodotObject.IsInstanceIdValid(entry.Child));
     }

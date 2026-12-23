@@ -52,6 +52,7 @@ public class SafeAreaCanvasTests
     {
         Assert.Equal(0, SafeAreaCanvas.SideInset());
         Assert.Equal(0, SafeAreaCanvas.TopInset());
+        Assert.Equal(0, SafeAreaCanvas.ShortEdgePoints());
         Assert.Null(SafeAreaCanvas.DebugState());
         Assert.False(SafeAreaCanvas.IsPortrait);
         Assert.Equal(SafeAreaCanvas.Expand, SafeAreaCanvas.Layout(2532, 1170, out int w, out int h));
@@ -107,6 +108,33 @@ public class SafeAreaCanvasTests
 
         Assert.Equal(SafeAreaCanvas.Expand, SafeAreaCanvas.Choose(width, height, sideInset, ScreenFit.FullScreen, out int fullW, out int fullH));
         Assert.Equal((1680, 1080), (fullW, fullH));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void FullScreenFitsTheLandscapeControlsBesideTheOuterDisplayCamera(int scale)
+    {
+        const double smallInset = 42.0 / 678;
+        long smallAspect = SafeAreaCanvas.Choose(678 * scale, 466 * scale, smallInset, ScreenFit.FullScreen, out int sw, out int sh);
+        Assert.Equal(SafeAreaCanvas.Expand, smallAspect);
+        Assert.True(sw * (1 - smallInset) >= 1680);
+        Assert.True(sw * 466.0 / 678.0 <= 1260.0 + 1.0);
+
+        const double largeInset = 84.0 / 678;
+        long largeAspect = SafeAreaCanvas.Choose(678 * scale, 466 * scale, largeInset, ScreenFit.FullScreen, out int lw, out int lh);
+        Assert.Equal(SafeAreaCanvas.Expand, largeAspect);
+        Assert.True(lw >= 1680);
+        Assert.True(lw * 466.0 / 678.0 <= 1260.0 + 1.0);
+        Assert.True((double)lw / lh >= 678.0 / 466);
+    }
+
+    [Fact]
+    public void SafeAreaKeepsMinimumCanvasUncroppedWhenOneSidedCameraWindowNarrowsBelowFourThree()
+    {
+        long aspect = SafeAreaCanvas.Choose(594 * 3, 466 * 3, 0, ScreenFit.SafeArea, out int w, out int h);
+        Assert.Equal(SafeAreaCanvas.Keep, aspect);
+        Assert.Equal((1680, 1260), (w, h));
     }
 
     [Fact]

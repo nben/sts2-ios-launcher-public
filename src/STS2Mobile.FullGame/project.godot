@@ -8,6 +8,8 @@ config_version=5
 [application]
 
 config/name="STS2 Mobile"
+; The app's version on iOS. A release tag must match it (.github/workflows/build-ipa.yml).
+config/version="1.6.0"
 run/main_scene="res://Launcher.tscn"
 config/use_custom_user_dir=true
 config/custom_user_dir_name="sts2-ios-full-game-development"

@@ -332,7 +332,7 @@ public sealed class GameAssemblyPreparation(string gameFolder, GameProfile? prof
             : null;
 
     private string Refusal(Exception error) =>
-        $"Game version {Version} has not been tested with this app, and it cannot be prepared for this iPhone: {RefusalReason(error)}. Nothing was changed.\n{RefusalNext}";
+        $"Game version {Version} has not been tested with this app, and the app cannot prepare it: {RefusalReason(error)}. Nothing was changed.\n{RefusalNext}";
 
     private sealed record Record(string? Input, string? Patcher, bool Tested, IReadOnlyList<PatchOutcome>? Patches, Dictionary<string, string> Files, string? ModInputs, string? Notice,
         string? References);
